@@ -1,8 +1,12 @@
 include CONTRIBUTING.md
 include CHANGELOG.md
+include AGENTS.md
+include llms.txt
 recursive-include docs *.md *.bib
 recursive-include docs/gallery *.png *.json *.npz
 recursive-include examples *.py
 recursive-include examples/air_quality/data *.csv *.json *.md
 recursive-include benchmarks *.py *.md
+recursive-include formal *.lean *.toml *.md *.json lean-toolchain
 prune docs/_build
+prune formal/.lake

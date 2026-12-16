@@ -76,6 +76,18 @@ add(
     max_iter=500,
 )
 add(
+    "mar-order-selection",
+    "MAR lag-order selection",
+    "select_mar_order",
+    "forecast",
+    FORECAST,
+    "BIC compares candidate lag orders on the common training window only. Selection uncertainty is not included in subsequent forecasts.",
+    max_order=3,
+    criterion="bic",
+    fit_intercept=True,
+    max_iter=500,
+)
+add(
     "envelope-mar",
     "Envelope MAR",
     "fit_envelope_mar",
@@ -83,6 +95,17 @@ add(
     FORECAST,
     "Fixed envelope dimensions (1, 1) link mean and covariance spaces. Local convergence does not validate the reducing-space assumption.",
     envelope_dims=(1, 1),
+    max_iter=100,
+)
+add(
+    "envelope-dim-selection",
+    "Envelope dimension selection",
+    "select_envelope_dims",
+    "forecast",
+    FORECAST,
+    "BIC searches only the predeclared positive envelope grid on training data. Selection uncertainty is not propagated into forecasts.",
+    max_dims=(2, 2),
+    criterion="bic",
     max_iter=100,
 )
 for method in ("ls", "mle"):

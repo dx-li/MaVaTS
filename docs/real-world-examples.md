@@ -1,20 +1,16 @@
-# Real-world examples: read this before interpreting the figures
+# Real-world examples
 
-The [method-by-method gallery](gallery/index.md) pairs the implemented estimator
-families and major algorithm variants with executable examples and computed
-figures on observed data. Every page links its paper attribution, exact fitting
-configuration, diagnostics and numerical arrays. The API reference remains
-[online](https://dx-li.github.io/MaVaTS/mavats.html); the detailed
-[scientific inventory](methods.md) explains implementation boundaries.
+The [method-by-method gallery](gallery/index.md) runs every MaVaTS estimator
+family on the same Beijing multi-site air-quality dataset, pairing executable
+scripts with figures, JSON diagnostics, and saved numerical arrays. See the
+[API reference](https://dx-li.github.io/MaVaTS/mavats.html) and
+[method notes](methods.md) for full model definitions.
 
-**This is a teaching gallery, not an empirical validation study.** Air quality
-is a useful naturally matrix-valued example, but it cannot establish the
-assumptions of cointegration, conditional covariance, robust estimation,
-high-dimensional inference or sequential monitoring simultaneously. Pages
-explicitly flag those mismatches. Existing [synthetic examples](../examples/)
-provide complementary illustrations with known signals or planted changes.
-Do not present this gallery as a leaderboard, paper replication, pollutant
-source-attribution study, medical assessment or regulatory assessment.
+These walkthroughs illustrate how each API runs on observed matrix and tensor
+data (day × station × pollutant × half-day); model-specific assumptions such as
+cointegration, conditional heteroskedasticity, or structural breaks are noted on
+each page. For controlled recovery checks with known ground truth, see the
+[synthetic examples](../examples/).
 
 ## Data and preprocessing
 
@@ -58,12 +54,11 @@ does not give repeated-sample uncertainty or assess all seasons and locations.
 
 ## Reproduce a walkthrough
 
-The gallery is included in the `0.2.0a2` source distribution and matching release
-checkout; the wheel contains the library, not example scripts or data. Core
-numerical functions are unchanged from `0.2.0a1`.
+The gallery is included in the `0.2.0a3` source distribution and matching release
+checkout; the wheel contains the library, not example scripts or data.
 
 ```bash
-git clone --branch v0.2.0a2 https://github.com/dx-li/MaVaTS.git
+git clone --branch v0.2.0a3 https://github.com/dx-li/MaVaTS.git
 cd MaVaTS
 python -m pip install -e '.[examples]'
 python -m examples.air_quality --methods mar-als projected-pca --output /tmp/mavats-gallery

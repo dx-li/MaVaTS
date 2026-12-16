@@ -108,13 +108,26 @@ def evaluate(case, result, x, mask, dates, axes, report):
     valid = mask[TRAIN:]
     test_dates = dates[TRAIN:]
     saved = {}
-    for name in ("converged", "n_iter", "stop_reason", "ranks", "spectral_radius"):
+    for name in (
+        "converged",
+        "n_iter",
+        "stop_reason",
+        "ranks",
+        "order",
+        "envelope_dims",
+        "spectral_radius",
+    ):
         if hasattr(result, name):
             report[name] = jsonable(getattr(result, name))
     if hasattr(result, "pilot"):
         report["pilot_converged"] = bool(result.pilot.converged)
     if case.kind in ("forecast", "factor", "threshold"):
-        fitted = result.result if case.api == "select_mar_rank" else result
+        fitted = (
+            result.result
+            if case.api
+            in ("select_mar_rank", "select_mar_order", "select_envelope_dims")
+            else result
+        )
         if case.kind == "forecast":
             if case.id == "naive-last":
                 prediction = np.stack(

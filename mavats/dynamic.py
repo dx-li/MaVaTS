@@ -136,9 +136,62 @@ def _covariance_em(Y, L, Lam, psi_f, psi_g, noise, floor, max_iter, tol):
     old = _objective(Y, L, Lam, psi_f, psi_g, noise)
     history, regularized, converged = [old], False, False
     for iteration in range(1, max_iter + 1):
-        psi_f, psi_g, noise, active = _em_step(Y, L, Lam, psi_f, psi_g, noise, floor)
+        cand_f, cand_g, cand_noise, active = _em_step(
+            Y, L, Lam, psi_f, psi_g, noise, floor
+        )
         regularized |= active
-        new = _objective(Y, L, Lam, psi_f, psi_g, noise)
+        new = _objective(Y, L, Lam, cand_f, cand_g, cand_noise)
+        if not np.isfinite(new) or new < old - 1e-12 * (1 + abs(old)):
+            # Active variance flooring can violate unconstrained EM monotonicity.
+            # Compare joint damped interpolation and sequential block-coordinate
+            # backtracking to guarantee monotone ascent within the floored SPD set.
+            best_f, best_g, best_noise, best_obj = psi_f, psi_g, noise, old
+            # 1) Joint convex-combination backtracking (preserves >= floor by Weyl).
+            step = 0.5
+            for _ in range(25):
+                tf = _sym((1.0 - step) * psi_f + step * cand_f)
+                tg = _sym((1.0 - step) * psi_g + step * cand_g)
+                tn = (1.0 - step) * noise + step * cand_noise
+                val = _objective(Y, L, Lam, tf, tg, tn)
+                if np.isfinite(val) and val > best_obj:
+                    best_f, best_g, best_noise, best_obj = tf, tg, tn, val
+                    break
+                step *= 0.5
+            # 2) Sequential block-coordinate ECM backtracking (f, then g, then noise).
+            cur_f, cur_g, cur_noise, cur_obj = psi_f, psi_g, noise, old
+            for block in range(3):
+                step = 1.0
+                for _ in range(26):
+                    tf = (
+                        _sym((1.0 - step) * cur_f + step * cand_f)
+                        if block == 0
+                        else cur_f
+                    )
+                    tg = (
+                        _sym((1.0 - step) * cur_g + step * cand_g)
+                        if block == 1
+                        else cur_g
+                    )
+                    tn = (
+                        (1.0 - step) * cur_noise + step * cand_noise
+                        if block == 2
+                        else cur_noise
+                    )
+                    val = _objective(Y, L, Lam, tf, tg, tn)
+                    if np.isfinite(val) and val > cur_obj:
+                        cur_f, cur_g, cur_noise, cur_obj = tf, tg, tn, val
+                        break
+                    step *= 0.5
+            if cur_obj > best_obj:
+                best_f, best_g, best_noise, best_obj = (
+                    cur_f,
+                    cur_g,
+                    cur_noise,
+                    cur_obj,
+                )
+            psi_f, psi_g, noise, new = best_f, best_g, best_noise, best_obj
+        else:
+            psi_f, psi_g, noise = cand_f, cand_g, cand_noise
         _check_ascent(old, new)
         history.append(new)
         if abs(new - old) <= tol * (1 + abs(old)):
@@ -367,36 +420,13 @@ class TwoWayDynamicResult:
 
     @property
     def is_stable(self):
-        """Check stability of every fitted pooled scalar autoregression.
-
-        References
-        ----------
-        Yuan, C., Gao, Z., He, X., Huang, W. and Guo, J. (2023).
-        Two-Way Dynamic Factor Models for High-Dimensional Matrix-Valued
-        Time Series. JRSS B, 85, 1517-1537.
-        https://doi.org/10.1093/jrsssb/qkad077
-        Algorithms 1/2 and supplement Algorithm A1; centering and numerical
-        safeguards are implementation extensions described in the module notes.
-        """
+        """Check stability of every fitted pooled scalar autoregression."""
         return bool(
             np.all(_ar_radii(self.row_ar) < 1) and np.all(_ar_radii(self.column_ar) < 1)
         )
 
     def transform(self, X):
-        """Contemporaneous conditional F/G scores using training parameters.
-
-        These use only each supplied matrix, not a Kalman smoother or data
-        from the future. F/G represent deviations from the training mean.
-
-        References
-        ----------
-        Yuan, C., Gao, Z., He, X., Huang, W. and Guo, J. (2023).
-        Two-Way Dynamic Factor Models for High-Dimensional Matrix-Valued
-        Time Series. JRSS B, 85, 1517-1537.
-        https://doi.org/10.1093/jrsssb/qkad077
-        Algorithms 1/2 and supplement Algorithm A1; centering and numerical
-        safeguards are implementation extensions described in the module notes.
-        """
+        """Compute contemporaneous conditional F/G scores using training parameters."""
         X = as_series(X, min_samples=1)
         if X.shape[1:] != self.mean.shape:
             raise ValueError("X spatial dimensions must match the fitted model")
@@ -412,17 +442,7 @@ class TwoWayDynamicResult:
         return F * self.data_scale, G * self.data_scale
 
     def inverse_transform(self, F, G):
-        """Reconstruct the additive signal from F and G scores.
-
-        References
-        ----------
-        Yuan, C., Gao, Z., He, X., Huang, W. and Guo, J. (2023).
-        Two-Way Dynamic Factor Models for High-Dimensional Matrix-Valued
-        Time Series. JRSS B, 85, 1517-1537.
-        https://doi.org/10.1093/jrsssb/qkad077
-        Algorithms 1/2 and supplement Algorithm A1; centering and numerical
-        safeguards are implementation extensions described in the module notes.
-        """
+        """Reconstruct the additive signal from F and G scores."""
         F, G = as_series(F, min_samples=1), as_series(G, min_samples=1)
         n, m = self.mean.shape
         c, r = self.ranks
@@ -435,35 +455,11 @@ class TwoWayDynamicResult:
         )
 
     def reconstruct(self, X):
-        """Reconstruct contemporaneous additive signals with fitted parameters.
-
-        References
-        ----------
-        Yuan, C., Gao, Z., He, X., Huang, W. and Guo, J. (2023).
-        Two-Way Dynamic Factor Models for High-Dimensional Matrix-Valued
-        Time Series. JRSS B, 85, 1517-1537.
-        https://doi.org/10.1093/jrsssb/qkad077
-        Algorithms 1/2 and supplement Algorithm A1; centering and numerical
-        safeguards are implementation extensions described in the module notes.
-        """
+        """Reconstruct contemporaneous additive signals with fitted parameters."""
         return self.inverse_transform(*self.transform(X))
 
     def forecast(self, steps, history=None):
-        """Recursive plug-in common-component forecasts in observation units.
-
-        Uses the last p/q contemporaneous scores, predicting the residual
-        component as zero. Under serially correlated idiosyncratic errors
-        these need not equal full conditional-mean observation forecasts.
-
-        References
-        ----------
-        Yuan, C., Gao, Z., He, X., Huang, W. and Guo, J. (2023).
-        Two-Way Dynamic Factor Models for High-Dimensional Matrix-Valued
-        Time Series. JRSS B, 85, 1517-1537.
-        https://doi.org/10.1093/jrsssb/qkad077
-        Algorithms 1/2 and supplement Algorithm A1; centering and numerical
-        safeguards are implementation extensions described in the module notes.
-        """
+        """Recursive plug-in common-component forecasts in observation units."""
         steps = positive_int(steps, "steps")
         q, p = self.orders
         if history is None:

@@ -338,7 +338,7 @@ def tensor_rank_stability(
     choices, not an automatically consistent selector for arbitrary data.
     """
     # Imported here to keep the independent path records lightweight.
-    from .rank_selection import select_tensor_rank
+    from . import rank_selection
 
     lags = positive_int(lags, "lags")
     X = as_series(X, min_samples=lags + 1, ndim=None)
@@ -375,22 +375,47 @@ def tensor_rank_stability(
     )
     ranks = np.full((X.ndim - 1, len(grid), len(subsets)), -1, dtype=int)
     cells = [[None] * len(subsets) for _ in grid]
+    use_cached_spectra = (
+        not iterative
+        and rank_selection.select_tensor_rank
+        is rank_selection._DEFAULT_SELECT_TENSOR_RANK
+    )
     # Materialize only one subsample at a time. Preserve the exact supplied order.
     for j, (indices, stop) in enumerate(zip(subsets, prefixes)):
         sample = X[:stop]
         for axis, index in enumerate(indices, 1):
             sample = np.take(sample, index, axis=axis)
-        for c_index, multiplier in enumerate(grid):
+        if use_cached_spectra:
             try:
-                fitted = select_tensor_rank(
-                    sample, penalty_multiplier=float(multiplier), **options
+                fitted_grid = rank_selection._select_noniterative_ic_grid(
+                    sample,
+                    grid,
+                    method=method,
+                    penalty=penalty,
+                    max_ranks=caps,
+                    lags=lags,
+                    nu=nu,
+                    center=bool(center),
                 )
-                ranks[:, c_index, j] = fitted.ranks
-                cells[c_index][j] = RankStabilityCell(fitted)
+                for c_index, fitted in enumerate(fitted_grid):
+                    ranks[:, c_index, j] = fitted.ranks
+                    cells[c_index][j] = RankStabilityCell(fitted)
             except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
-                cells[c_index][j] = RankStabilityCell(
-                    None, f"{type(exc).__name__}: {exc}"
-                )
+                error_msg = f"{type(exc).__name__}: {exc}"
+                for c_index in range(len(grid)):
+                    cells[c_index][j] = RankStabilityCell(None, error_msg)
+        else:
+            for c_index, multiplier in enumerate(grid):
+                try:
+                    fitted = rank_selection.select_tensor_rank(
+                        sample, penalty_multiplier=float(multiplier), **options
+                    )
+                    ranks[:, c_index, j] = fitted.ranks
+                    cells[c_index][j] = RankStabilityCell(fitted)
+                except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+                    cells[c_index][j] = RankStabilityCell(
+                        None, f"{type(exc).__name__}: {exc}"
+                    )
     variances = ranks.astype(float).var(axis=2, ddof=0)
     variances[np.any(ranks < 0, axis=2)] = np.nan
     return TensorRankStabilityResult(

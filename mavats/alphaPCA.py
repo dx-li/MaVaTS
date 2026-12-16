@@ -116,7 +116,10 @@ def estimate_cov_Ri(
     Returns
     -------
     Sig_Ri : (k, k) ndarray
-        The estimated covariance matrix of the $i$-th row of $\hat{R}$.
+        The estimated asymptotic covariance matrix of
+        :math:`\sqrt{q T}(\hat{R}_i - H_R^\top R_i)`. Divide by ``q * T`` for
+        the approximate finite-sample covariance of the ``i``-th row of
+        ``hat(R)`` (and correspondingly by ``p * T`` in ``estimate_cov_Cj``).
 
     References
     ----------
@@ -188,18 +191,15 @@ def _compute_D_Rnui(
         F_0nu = F
         E_nu = E
         E_0nu = E
-    F_0nu_trans = F_0nu.transpose(0, 2, 1)
-    e_nui = E_nu[:, i]
-    e_0i = E_0nu[:, i]
-    e_outer = np.einsum("ti, tj->tij", e_nui, e_0i)
-    br = C.T @ e_outer @ C
-    bl = br @ F_0nu_trans
-    tr = F_nu @ br
-    tl = F_nu @ bl
-    block = np.block([[tl, tr], [bl, br]]).sum(axis=0)
-    block /= q * T
-    D_Rnui = IaF @ block @ IaF.T
-    return D_Rnui
+    # Contract e @ C in O(T q r) instead of forming the (T-nu, q, q) outer product.
+    u = E_nu[:, i] @ C
+    v = E_0nu[:, i] @ C
+    Fu = np.einsum("tkr,tr->tk", F_nu, u)
+    Fv = np.einsum("tkr,tr->tk", F_0nu, v)
+    left = np.hstack([Fu, u])
+    right = np.hstack([Fv, v])
+    block = (left.T @ right) / (q * T)
+    return IaF @ block @ IaF.T
 
 
 def estimate_cov_Cj(
@@ -234,7 +234,10 @@ def estimate_cov_Cj(
     Returns
     -------
     Sig_Cj : (r, r) ndarray
-        The estimated covariance matrix of the $j$-th row of $\hat{C}$.
+        The estimated asymptotic covariance matrix of
+        :math:`\sqrt{p T}(\hat{C}_j - H_C^\top C_j)`. Divide by ``p * T`` for
+        the approximate finite-sample covariance of the ``j``-th row of
+        ``hat(C)``.
 
     References
     ----------
@@ -261,27 +264,13 @@ def _compute_D_Cnuj(
     j: int,
     p: int,
 ):
-    T, k, r = F.shape
-    IaFt = np.hstack([np.eye(r), alpha * F_bar.T])
-    if nu > 0:
-        F_nu = F[nu:]
-        F_0nu = F[:-nu]
-        E_nu = E[nu:]
-        E_0nu = E[:-nu]
-    else:
-        F_nu = F
-        F_0nu = F
-        E_nu = E
-        E_0nu = E
-    F_nu_trans = F_nu.transpose(0, 2, 1)
-    e_nuj = E_nu[:, :, j]
-    e_0j = E_0nu[:, :, j]
-    e_outer = np.einsum("ti, tj->tij", e_nuj, e_0j)
-    br = R.T @ e_outer @ R
-    bl = br @ F_0nu
-    tr = F_nu_trans @ br
-    tl = tr @ F_0nu
-    block = np.block([[tl, tr], [bl, br]]).sum(axis=0)
-    block /= p * T
-    D_Cnuj = IaFt @ block @ IaFt.T
-    return D_Cnuj
+    return _compute_D_Rnui(
+        F.transpose(0, 2, 1),
+        F_bar.T,
+        R,
+        E.transpose(0, 2, 1),
+        alpha,
+        nu,
+        j,
+        p,
+    )

@@ -888,17 +888,18 @@ def fit_cmar(
         row, column = (
             (None, None)
             if covariances is None
-            else (covariances[0], (covariances[1] * scale) * scale)
+            else (covariances[0] * scale, covariances[1] * scale)
         )
     if not all(np.isfinite(a).all() for a in (physical_residual, fitted, constant)):
         raise FloatingPointError(
             "CMAR residuals or intercept exceed physical data units"
         )
-    if column is not None:
-        if not np.isfinite(column).all():
+    if row is not None and column is not None:
+        if not np.isfinite(row).all() or not np.isfinite(column).all():
             raise FloatingPointError(
                 "CMAR physical covariance overflows; rescale input"
             )
+        _chol(row, rcond, "physical row covariance")
         _chol(column, rcond, "physical column covariance")
     return CMARResult(
         a1,

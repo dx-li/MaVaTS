@@ -112,20 +112,7 @@ class MatrixGARCHParameters:
 
     @property
     def sufficient_stationarity_bound(self):
-        """Theorem 1's Frobenius bound; <1 is sufficient for Gaussian noise.
-
-        This condition is not necessary. Its failure must not be called
-        nonstationarity. It is stronger than separate BEKK spectral checks.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Theorem 1's Frobenius bound (<1 is sufficient for Gaussian noise)."""
         return float(
             np.sum(self.A1**2)
             + np.sum(self.B1**2)
@@ -135,17 +122,7 @@ class MatrixGARCHParameters:
 
     @property
     def spectral_bounds(self):
-        """Assumption 3.3(i) row/column radii and alpha+beta, not a proof of stationarity.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Assumption 3.3(i) row/column BEKK spectral radii and alpha + beta."""
         radii = [
             float(np.max(np.abs(np.linalg.eigvals(np.kron(a, a) + np.kron(b, b)))))
             for a, b in ((self.A1, self.A2), (self.B1, self.B2))
@@ -349,17 +326,7 @@ class MatrixGARCHForecast:
         return self.column_factor * self.trace
 
     def covariance(self):
-        """Materialize Cov(vec_F(X_next)): V_next kron U_next.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Materialize Cov(vec_F(X_next)): V_next kron U_next."""
         return _dense_covariance(self.row_covariance, self.column_factor)
 
 
@@ -401,33 +368,13 @@ class MatrixGARCHFilterResult:
         return self.column_factors * self.traces[:, None, None]
 
     def covariance(self, index):
-        """Materialize one conditional covariance in column-major order.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Materialize one conditional covariance in column-major order."""
         return _dense_covariance(
             self.row_covariances[index], self.column_factors[index]
         )
 
     def forecast_one(self):
-        """Exact one-step covariance; multistep expectations do not close.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Exact one-step conditional covariance forecast."""
         s = self.state
         scale = max(
             float(np.max(np.abs(s.last_observation))),
@@ -649,42 +596,31 @@ class _Parameterization:
 
 
 def _objective_gradient(X, p, codec, *, data_scale=None):
-    """Analytic derivative of the entire zero-state likelihood recursion."""
+    """Analytic derivative of the entire zero-state likelihood recursion.
+
+    Uses reverse-mode adjoint (backpropagation through time) in
+    O(T * (m^3 + n^3 + m^2*n + m*n^2)) time instead of O(T * (m^5 + n^5))
+    forward tangent propagation.
+    """
+    T = len(X)
     m, n = p.shape
     k = len(codec.labels)
-    derivative = codec.derivatives(p)
     row, col, y, past = np.zeros((m, m)), np.zeros((n, n)), 0.0, np.zeros((m, n))
-    dr, dc, dy = np.zeros((k, m, m)), np.zeros((k, n, n)), np.zeros(k)
-    gradient, objective = np.zeros(k), 0.0
+    objective = 0.0
     physical_rows, physical_columns, physical_traces = [], [], []
-    constants = [
-        derivative[name] @ a.T + a @ derivative[name].transpose(0, 2, 1)
-        for name, a in (("A0", p.A0), ("B0", p.B0))
-    ]
-    for x in X:
-        next_derivatives = []
-        for prefix, state, ds, z, constant in (
-            ("A", row, dr, past, constants[0]),
-            ("B", col, dc, past.T, constants[1]),
-        ):
-            a1, a2 = getattr(p, prefix + "1"), getattr(p, prefix + "2")
-            d1, d2 = derivative[prefix + "1"], derivative[prefix + "2"]
-            shock, dshock = a1 @ z, d1 @ z
-            one = dshock @ shock.T
-            two = d2 @ state @ a2.T
-            next_derivatives.append(
-                constant
-                + one
-                + one.transpose(0, 2, 1)
-                + two
-                + two.transpose(0, 2, 1)
-                + a2 @ ds @ a2.T
-            )
-        dy = p.beta * dy
-        dy[0] += p.w
-        dy[1] += np.sum(past**2)
-        dy[2] += y
-        dr, dc = next_derivatives
+    # Forward pass: record states and local covariance-space adjoint sources.
+    row_prev = np.empty((T, m, m))
+    col_prev = np.empty((T, n, n))
+    y_prev = np.empty(T)
+    src_row = np.empty((T, m, m))
+    src_col = np.empty((T, n, n))
+    src_y = np.empty(T)
+    eye_m, eye_n = np.eye(m), np.eye(n)
+    for t in range(T):
+        x = X[t]
+        row_prev[t] = row
+        col_prev[t] = col
+        y_prev[t] = y
         row, col, y = _next(p, row, col, y, past)
         u, v, lu, lv = _covariance(row, col, y)
         if data_scale is not None:
@@ -694,25 +630,68 @@ def _objective_gradient(X, p, codec, *, data_scale=None):
         value, _ = _likelihood(x, lu, lv)
         objective += value
         tr, tc = np.trace(row), np.trace(col)
-        du = (dr - (row / tr) * np.trace(dr, axis1=1, axis2=2)[:, None, None]) * (
-            y / tr
-        )
-        du += (row / tr) * dy[:, None, None]
-        dv = (dc - v * np.trace(dc, axis1=1, axis2=2)[:, None, None]) / tc
-        ui = cho_solve((lu, True), np.eye(m), check_finite=False)
-        vi = cho_solve((lv, True), np.eye(n), check_finite=False)
+        ui = cho_solve((lu, True), eye_m, check_finite=False)
+        vi = cho_solve((lv, True), eye_n, check_finite=False)
         ux, vx = ui @ x, vi @ x.T
-        gu = n * ui - ux @ vi @ ux.T
-        gv = m * vi - vx @ ui @ vx.T
-        gradient += 0.5 * (
-            np.einsum("ij,kji->k", gu, du) + np.einsum("ij,kji->k", gv, dv)
-        )
+        gu = 0.5 * (n * ui - ux @ vi @ ux.T)
+        gv = 0.5 * (m * vi - vx @ ui @ vx.T)
+        # Pullback through U = (y / tr) * R and V = C / tc.
+        gu_dot_r = float(np.sum(gu * row)) / tr
+        gv_dot_v = float(np.sum(gv * v))
+        src_row[t] = (y / tr) * (gu - gu_dot_r * eye_m)
+        src_col[t] = (gv - gv_dot_v * eye_n) / tc
+        src_y[t] = gu_dot_r
         past = x
+    # Reverse-mode adjoint pass: propagate O(m^2 + n^2) adjoints backward.
+    bar_r = np.zeros((m, m))
+    bar_c = np.zeros((n, n))
+    bar_y = 0.0
+    bar_r_sum = np.zeros((m, m))
+    bar_c_sum = np.zeros((n, n))
+    bar_y_sum = 0.0
+    grad_a1 = np.zeros((m, m))
+    grad_a2 = np.zeros((m, m))
+    grad_b1 = np.zeros((n, n))
+    grad_b2 = np.zeros((n, n))
+    grad_alpha = 0.0
+    grad_beta = 0.0
+    a1, a2, b1, b2 = p.A1, p.A2, p.B1, p.B2
+    a2t, b2t = a2.T, b2.T
+    for t in range(T - 1, -1, -1):
+        bar_r = src_row[t] + a2t @ bar_r @ a2
+        bar_c = src_col[t] + b2t @ bar_c @ b2
+        bar_y = src_y[t] + p.beta * bar_y
+        bar_r_sum += bar_r
+        bar_c_sum += bar_c
+        bar_y_sum += bar_y
+        if t > 0:
+            z = X[t - 1]
+            grad_a1 += (bar_r @ (a1 @ z)) @ z.T
+            grad_a2 += (bar_r @ a2) @ row_prev[t]
+            grad_b1 += (bar_c @ (b1 @ z.T)) @ z
+            grad_b2 += (bar_c @ b2) @ col_prev[t]
+            grad_alpha += bar_y * float(np.sum(z * z))
+            grad_beta += bar_y * y_prev[t]
+    grad_map = {
+        "A0": 2.0 * (bar_r_sum @ p.A0),
+        "A1": 2.0 * grad_a1,
+        "A2": 2.0 * grad_a2,
+        "B0": 2.0 * (bar_c_sum @ p.B0),
+        "B1": 2.0 * grad_b1,
+        "B2": 2.0 * grad_b2,
+    }
+    gradient = np.empty(k)
+    gradient[0] = p.w * bar_y_sum
+    gradient[1] = grad_alpha
+    gradient[2] = grad_beta
+    for idx, (name, i, j, is_log) in enumerate(codec.entries, 3):
+        val = grad_map[name][i, j]
+        gradient[idx] = val * getattr(p, name)[i, j] if is_log else val
     if not np.isfinite(gradient).all():
         raise FloatingPointError("matrix GARCH likelihood derivative is not finite")
     if data_scale is not None:
         _check_original_covariance(physical_rows, physical_columns, physical_traces)
-    return objective / len(X), gradient / len(X)
+    return objective / T, gradient / T
 
 
 @dataclass
@@ -787,31 +766,11 @@ class MatrixGARCHResult:
         return self.runs[self.selected_start].active_bounds
 
     def forecast_one(self):
-        """Return the exact next-observation conditional covariance.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Return the exact next-observation conditional covariance."""
         return self.filtered.forecast_one()
 
     def filter(self, X, *, continue_history=True):
-        """Filter new observations without refitting; continuation is chronological.
-
-        References
-        ----------
-        Yu, C., Li, D., Jiang, F. and Zhu, K. (2025; online 2024).
-        Matrix GARCH Model: Inference and Application. JASA, 120, 1747-1762.
-        https://doi.org/10.1080/01621459.2024.2415719
-        Uses the revised accepted manuscript, equations (4)-(9), (12)-(13),
-        Theorem 1 and Assumption 3.3(i), not only arXiv v1. Numerical boxes,
-        optimizer diagnostics and state containers are implementation choices.
-        """
+        """Filter new observations chronologically without refitting."""
         if not isinstance(continue_history, (bool, np.bool_)):
             raise ValueError("continue_history must be boolean")
         return filter_matrix_garch(

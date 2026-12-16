@@ -71,8 +71,8 @@ def _normalize_term(term):
         scale = float(np.max(np.abs(term[k])))
         if scale == 0:
             for j in range(len(term) - 1):
-                term[j] = np.zeros_like(term[j])
-                term[j][0, 0] = 1
+                d = len(term[j])
+                term[j] = np.eye(d) / np.sqrt(d)
             term[-1] = np.zeros_like(term[-1])
             return term
         norm = float(np.linalg.norm(term[k] / scale))
@@ -136,7 +136,9 @@ def _whiten(x, covariances, skip=None):
     return x
 
 
-def _coefficient_block(response, predictor, mode, covariances=None):
+def _coefficient_block(
+    response, predictor, mode, covariances=None, *, allow_rank_deficient=False
+):
     """Exact LS/GLS block solve without squared-condition normal equations."""
     if covariances is not None:
         response = _whiten(response, covariances, skip=mode)
@@ -146,9 +148,12 @@ def _coefficient_block(response, predictor, mode, covariances=None):
     target = _unfold(response, mode).transpose(0, 2, 1).reshape(-1, d)
     coefficient, _, rank, singular = np.linalg.lstsq(design, target, rcond=None)
     if rank < d:
-        raise ValueError(
-            f"mode {mode} coefficient design is rank deficient ({rank} < {d})"
-        )
+        if not allow_rank_deficient:
+            raise ValueError(
+                f"mode {mode} coefficient design is rank deficient ({rank} < {d})"
+            )
+        condition = float(singular[0] / singular[rank - 1]) if rank > 0 else 1.0
+        return coefficient.T, condition
     condition = float(singular[0] / singular[-1])
     return coefficient.T, condition
 
@@ -446,8 +451,9 @@ class TensorARResult:
 
     Histories/objective are SSE or Gaussian NLL after dividing observations
     by data_scale. Coefficients do not change units. MLE covariance factors
-    have unit Frobenius norm in all but the final mode, which carries physical
-    variance units. Stability is diagnosed, not enforced. Convergence refers
+    distribute ``data_scale**(2/K)`` evenly across the ``K`` spatial modes
+    (so ``data_scale`` per mode for matrices), matching :class:`MARResult`.
+    Stability is diagnosed, not enforced. Convergence refers
     to objective change, not global optimality, parameter identification or
     valid asymptotic inference. center=True is a fixed sample-mean extension.
     All model-derived accessors inherit the reference and scope in
@@ -894,10 +900,25 @@ def fit_tensor_ar(
                         for i, lag in enumerate(coefficients):
                             for r, term in enumerate(lag):
                                 for k in range(len(shape)):
+                                    if k < len(shape) - 1 and _norm(term[-1]) == 0.0:
+                                        # A zero term carries unit-Frobenius full-rank
+                                        # identity placeholders in leading modes; update
+                                        # the last mode directly to avoid a zero design.
+                                        continue
                                     partial = residuals + _apply(lagged[i], term)
                                     predictor = _apply(lagged[i], term, skip=k)
+                                    if _norm(predictor) == 0.0:
+                                        term[k] = np.zeros_like(term[k])
+                                        term = _normalize_term(term)
+                                        coefficients[i][r] = term
+                                        residuals = partial
+                                        continue
                                     term[k], condition = _coefficient_block(
-                                        partial, predictor, k, covariances
+                                        partial,
+                                        predictor,
+                                        k,
+                                        covariances,
+                                        allow_rank_deficient=True,
                                     )
                                     max_condition = max(max_condition, condition)
                                     term = _normalize_term(term)
@@ -989,7 +1010,12 @@ def fit_tensor_ar(
         physical_residuals = residuals * scale
         physical_mean = mean * scale
         if covariances is not None:
-            covariances[-1] = (covariances[-1] * scale) * scale
+            mode_scale = (
+                scale
+                if len(covariances) == 2
+                else float(np.exp(2.0 * np.log(scale) / len(covariances)))
+            )
+            covariances = [covariance * mode_scale for covariance in covariances]
             for covariance in covariances:
                 _whitener(covariance)
     if not np.isfinite(fitted).all() or not np.isfinite(physical_residuals).all():

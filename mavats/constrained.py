@@ -276,15 +276,7 @@ class PartialConstrainedFactorResult:
         )
 
     def transform(self, X):
-        """Project new observations with fixed shared loading spaces.
-
-        References
-        ----------
-        Chen, Tsay and Chen (2020), Constrained Factor Models for High-Dimensional
-        Matrix-Variate Time Series, equations (5)--(6).
-        https://doi.org/10.1080/01621459.2019.1584899
-        This contemporaneous projection is not a forecast or loading refit.
-        """
+        """Project new observations onto the fitted shared loading spaces."""
         work, scales = _new_work(X, self.mean)
         cores = self.loadings[0].T @ work @ self.loadings[1]
         if not self.interactions:
@@ -295,14 +287,7 @@ class PartialConstrainedFactorResult:
             return _finite_output(cores * scales[:, None, None], "factor scores")
 
     def inverse_transform(self, factors):
-        """Reconstruct the fitted block model and restore its training mean.
-
-        References
-        ----------
-        Chen, Tsay and Chen (2020), Constrained Factor Models for High-Dimensional
-        Matrix-Variate Time Series. https://doi.org/10.1080/01621459.2019.1584899
-        Mean restoration is an explicit implementation convention.
-        """
+        """Reconstruct the fitted block model and restore its training mean."""
         factors = _core_array(factors, self.ranks, "factors")
         if not self.interactions:
             r, c = self.row_ranks[0], self.column_ranks[0]
@@ -509,16 +494,7 @@ class MultiTermConstrainedFactorResult:
         )
 
     def transform(self, X):
-        """Jointly solve new contemporaneous component scores in vec_F order.
-
-        References
-        ----------
-        Chen, Tsay and Chen (2020), Constrained Factor Models for High-Dimensional
-        Matrix-Variate Time Series. https://doi.org/10.1080/01621459.2019.1584899
-        Joint score regression completes the reconstruction of Section 3.3's
-        loading estimator; it is an implementation extension, not an explicit
-        paper factor-update equation or a forecast. Loadings remain fixed.
-        """
+        """Jointly solve contemporaneous component scores in vec_F order."""
         work, scales = _new_work(X, self.mean)
         flat = work.transpose(0, 2, 1).reshape(len(work), -1)
         with np.errstate(over="ignore", invalid="ignore"):
@@ -536,15 +512,7 @@ class MultiTermConstrainedFactorResult:
         return tuple(cores)
 
     def inverse_transform(self, factors):
-        """Sum component signals and restore the optional training mean.
-
-        References
-        ----------
-        Chen, Tsay and Chen (2020), Constrained Factor Models for High-Dimensional
-        Matrix-Variate Time Series, equation (3).
-        https://doi.org/10.1080/01621459.2019.1584899
-        Mean restoration is an implementation convention.
-        """
+        """Sum component signals and restore the optional training mean."""
         try:
             factors = tuple(factors)
         except TypeError as exc:

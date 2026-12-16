@@ -131,7 +131,37 @@ def _regression(design, response, threshold, *, initial=None, max_iter=100, tol=
         increment = -(z @ (candidate - beta))
         # Direct totals can differ by one ULP while a near-optimal step really
         # decreases loss. Piecewise differences retain its small quadratic term.
-        if _loss_change(residual, increment, threshold) > 0:
+        change = _loss_change(residual, increment, threshold)
+        roundoff = 1e-12 * max(1.0, abs(value))
+        if change > roundoff:
+            reason = "descent_stalled"
+            iteration -= 1
+            break
+        if change > 0:
+            candidate_norm = score(candidate_residual)
+            if candidate_norm <= tol and (
+                next_value
+                <= value
+                + 4 * np.finfo(float).eps * max(abs(value), np.finfo(float).tiny)
+            ):
+                beta, residual, value = candidate, candidate_residual, next_value
+                history.append(value)
+                norm = candidate_norm
+                converged = True
+                reason = "score_tolerance"
+                break
+            if norm <= tol:
+                converged = True
+                reason = "score_tolerance"
+                iteration -= 1
+                break
+            if np.linalg.norm(candidate - beta) <= 1e-12 * max(
+                1.0, float(np.linalg.norm(beta))
+            ) and norm <= max(tol, 1e-8):
+                converged = True
+                reason = "numerical_tolerance"
+                iteration -= 1
+                break
             reason = "descent_stalled"
             iteration -= 1
             break
@@ -350,12 +380,38 @@ def fit_ihr_factor(
     max_iter = positive_int(max_iter, "max_iter")
     inner_max_iter = positive_int(inner_max_iter, "inner_max_iter")
     tol, inner_tol = _positive(tol, "tol"), _positive(inner_tol, "inner_tol")
-    row, column = _initial_spaces(initial, work, ranks)
-    core = row.T @ work @ column
+    abs_work = np.abs(work)
+    max_work = float(np.max(abs_work))
+    med_work = float(np.median(abs_work))
+    if med_work <= 0:
+        for q_prob in (0.75, 0.9, 0.95):
+            cand = float(np.quantile(abs_work, q_prob))
+            if cand > 0:
+                med_work = cand
+                break
+    # Rescale by robust entry magnitude when gross entry outliers would
+    # otherwise push clean entries below float roundoff relative to max|X|.
+    if med_work > 0 and max_work > 50.0 * med_work:
+        new_scale = scale * med_work
+        with np.errstate(over="ignore", invalid="ignore"):
+            rescaled = work / med_work
+        if np.isfinite(new_scale) and new_scale > 0 and np.isfinite(rescaled).all():
+            scale = new_scale
+            work = rescaled
+            abs_work = np.abs(work)
+            max_work = float(np.max(abs_work))
+            med_work = 1.0
+    pilot_work = work
+    if med_work > 0 and max_work > 50.0 * med_work:
+        clip_bound = 25.0 * med_work
+        pilot_work = np.clip(work, -clip_bound, clip_bound)
+    row, column = _initial_spaces(initial, pilot_work, ranks)
+    core = row.T @ pilot_work @ column
     if threshold is None:
-        pilot = fit_projected_pca(work, ranks, max_iter=1)
+        pilot = fit_projected_pca(pilot_work, ranks, max_iter=1)
         tau = 1.345 * 1.483 * float(np.median(np.abs(pilot.residuals)))
-        if tau <= 64 * np.finfo(float).eps * max(float(np.max(np.abs(work))), 1):
+        pilot_scale_ref = max(med_work if med_work > 0 else max_work, 1.0)
+        if tau <= 64 * np.finfo(float).eps * pilot_scale_ref:
             raise ValueError(
                 "pilot residual scale is numerically zero; supply threshold"
             )
@@ -417,23 +473,26 @@ def fit_ihr_factor(
             iteration -= 1
             break
         candidate = new_row @ new_core @ new_column.T
+        loss_delta = _loss_change(work - signal, signal - candidate, tau)
         value = _loss(work - candidate, tau)
         change = np.linalg.norm(candidate - signal) / max(
             np.linalg.norm(signal), np.finfo(float).tiny
         )
         inner_ok = all(info.converged for group in blocks[-1] for info in group)
-        if not np.isfinite(value) or value > history[-1]:
-            roundoff = 64 * np.finfo(float).eps * max(history[-1], np.finfo(float).tiny)
+        roundoff = 64 * np.finfo(float).eps * max(history[-1], np.finfo(float).tiny)
+        if not np.isfinite(value) or loss_delta > roundoff:
             converged = bool(
                 np.isfinite(value)
-                and value - history[-1] <= roundoff
+                and loss_delta <= roundoff
                 and change <= np.sqrt(tol)
                 and inner_ok
             )
             reason = "numerical_tolerance" if converged else "descent_stalled"
             iteration -= 1
             break
-        improvement = (history[-1] - value) / max(history[-1], np.finfo(float).tiny)
+        if value > history[-1]:
+            value = history[-1]
+        improvement = max(0.0, -loss_delta) / max(history[-1], np.finfo(float).tiny)
         row, column, core, spectra, signal = (
             new_row,
             new_column,

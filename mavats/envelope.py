@@ -454,3 +454,120 @@ def fit_envelope_mar(
         inner_converged=inner_converged,
         max_dense_elements=max_dense_elements,
     )
+
+
+@dataclass(frozen=True)
+class EnvelopeSelectionResult:
+    """Grid-search information-criterion selection for EMAR envelope dimensions."""
+
+    envelope_dims: tuple
+    criterion: str
+    scores: np.ndarray
+    result: EnvelopeMARResult
+    converged: np.ndarray
+
+
+def select_envelope_dims(
+    observations,
+    max_dims=None,
+    criterion="bic",
+    *,
+    order=1,
+    fit_intercept=True,
+    **fit_kwargs,
+):
+    """Select EMAR(p) response envelope dimensions ``(u, v)`` by AIC/BIC/HQIC.
+
+    Evaluates :func:`fit_envelope_mar` over ``1 <= u <= max_u`` and
+    ``1 <= v <= max_v`` using the exact EMAR Gaussian log-likelihood and free
+    parameter count
+    ``p * (u * m + v * n - 1) + m*(m+1)/2 + n*(n+1)/2 - 1 + intercept*m*n``.
+    Candidates that fail numerically receive score ``+inf`` and are skipped
+    unless every candidate fails.
+
+    Parameters
+    ----------
+    observations : array_like, shape (T, m, n)
+        Finite real time-first observations.
+    max_dims : (max_u, max_v), optional
+        Upper search bounds for row and column envelope dimensions; defaults
+        to ``(m, n)``.
+    criterion : {'bic', 'aic', 'hqic'}, default 'bic'
+        Information criterion minimized across candidate dimension pairs.
+    order : int, default 1
+        MAR lag order forwarded to :func:`fit_envelope_mar`.
+    fit_intercept : bool, default True
+        Whether to profile a free matrix intercept.
+    **fit_kwargs
+        Additional keyword arguments forwarded to :func:`fit_envelope_mar`.
+
+    Returns
+    -------
+    EnvelopeSelectionResult
+        Selected ``(u, v)``, 2-D criterion score grid indexed by
+        ``[u - 1, v - 1]``, convergence mask, and fitted
+        :class:`EnvelopeMARResult`.
+
+    References
+    ----------
+    Samadi, S. Y. and De Alwis, T. P. (2026), "Envelope Matrix Autoregressive
+    Models", Journal of Business & Economic Statistics 44(2), 397--412,
+    https://doi.org/10.1080/07350015.2025.2537404.
+    """
+    criterion = str(criterion).lower()
+    if criterion not in ("bic", "aic", "hqic"):
+        raise ValueError("criterion must be 'bic', 'aic', or 'hqic'")
+    order = positive_int(order, "order")
+    if not isinstance(fit_intercept, (bool, np.bool_)):
+        raise ValueError("fit_intercept must be boolean")
+    X = as_series(observations, min_samples=order + 2)
+    T, m, n = X.shape
+    max_pair = ranks_tuple(max_dims, (m, n)) or (m, n)
+    scores = np.full(max_pair, np.inf, dtype=float)
+    converged = np.zeros(max_pair, dtype=bool)
+    n_eff = T - order
+    cov_params = (m * (m + 1)) // 2 + (n * (n + 1)) // 2 - 1
+    intercept_params = m * n if fit_intercept else 0
+    best_result = None
+    best_dims = None
+    best_score = np.inf
+    errors = []
+    for u in range(1, max_pair[0] + 1):
+        for v in range(1, max_pair[1] + 1):
+            try:
+                fit = fit_envelope_mar(
+                    X,
+                    (u, v),
+                    order=order,
+                    fit_intercept=fit_intercept,
+                    **fit_kwargs,
+                )
+            except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+                errors.append(f"({u},{v}): {exc}")
+                continue
+            k = order * (u * m + v * n - 1) + cov_params + intercept_params
+            deviance = -2.0 * fit.log_likelihood
+            if criterion == "aic":
+                penalty = 2.0 * k
+            elif criterion == "bic":
+                penalty = np.log(n_eff) * k
+            else:
+                penalty = 2.0 * np.log(np.log(max(n_eff, 3))) * k
+            score = float(deviance + penalty)
+            scores[u - 1, v - 1] = score
+            converged[u - 1, v - 1] = fit.converged
+            if score < best_score:
+                best_score = score
+                best_dims = (u, v)
+                best_result = fit
+    if best_result is None:
+        raise ValueError(
+            "no envelope dimension candidate succeeded: " + "; ".join(errors)
+        )
+    return EnvelopeSelectionResult(
+        envelope_dims=best_dims,
+        criterion=criterion,
+        scores=scores,
+        result=best_result,
+        converged=converged,
+    )

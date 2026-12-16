@@ -15,6 +15,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.linalg import solve_triangular
 from scipy.optimize import minimize
 
 from ._validation import as_series, finite_scalar, positive_int
@@ -601,18 +602,31 @@ def _objective_gradient(vector, X, chart, method="ls"):
     return loss, gradient
 
 
-def _covariance_fit(errors, iterations=100):
+def _covariance_fit(errors, iterations=100, tol=1e-10):
     count, m, n = errors.shape
     row, col = np.eye(m), np.eye(n)
+    chol_col = np.eye(n)
+    e_col = errors.transpose(2, 0, 1).reshape(n, count * m)
+    e_row = errors.transpose(1, 0, 2).reshape(m, count * n)
     for _ in range(iterations):
-        weighted = np.linalg.solve(col, errors.transpose(0, 2, 1))
-        row = np.einsum("tij,tjk->ik", errors, weighted) / (count * n)
-        _chol(row, "initial row residual covariance")
-        weighted = np.linalg.solve(row, errors)
-        col = np.einsum("tji,tjk->ik", errors, weighted) / (count * m)
-        _chol(col, "initial column residual covariance")
+        old_row, old_col = row, col
+        white_col = solve_triangular(chol_col, e_col, lower=True, check_finite=False)
+        white_col = white_col.reshape(n, count, m)
+        row = np.einsum("jti,jtk->ik", white_col, white_col) / (count * n)
+        row = 0.5 * (row + row.T)
+        chol_row = _chol(row, "initial row residual covariance")
+        white_row = solve_triangular(chol_row, e_row, lower=True, check_finite=False)
+        white_row = white_row.reshape(m, count, n)
+        col = np.einsum("itj,itk->jk", white_row, white_row) / (count * m)
+        col = 0.5 * (col + col.T)
+        chol_col = _chol(col, "initial column residual covariance")
         gauge = np.trace(row) / m
         row, col = row / gauge, col * gauge
+        chol_col = chol_col * np.sqrt(gauge)
+        row_diff = np.linalg.norm(row - old_row) / max(np.linalg.norm(row), 1e-15)
+        col_diff = np.linalg.norm(col - old_col) / max(np.linalg.norm(col), 1e-15)
+        if max(row_diff, col_diff) <= tol:
+            break
     return row, col
 
 
@@ -893,10 +907,32 @@ def fit_marma(
             initialization_iterations = 0
             warm = None
             if start:
-                arrays = []
-                for values in _raw(base)[:4]:
-                    arrays.append(values + 0.15 * rng.normal(size=values.shape))
-                current = _canonical(MARMAParameters(*arrays, base.intercept))
+                ar_l, ar_r, ma_l, ma_r = _raw(base)[:4]
+                new_ar_l = ar_l + 0.15 * rng.normal(size=ar_l.shape)
+                new_ar_r = ar_r + 0.15 * rng.normal(size=ar_r.shape)
+                if q and initial is None:
+                    # Diversify MA left pivots across multistarts so off-diagonal
+                    # or cyclic MA structures are not trapped at the (0,0) pivot.
+                    new_ma_l = np.empty_like(ma_l)
+                    for lag_idx in range(q):
+                        pivot_idx = (start + lag_idx) % (m * m)
+                        candidate_left = 0.25 * rng.normal(size=(m, m))
+                        candidate_left.flat[pivot_idx] += 1.0
+                        norm_l = np.linalg.norm(candidate_left)
+                        new_ma_l[lag_idx] = (
+                            candidate_left / norm_l
+                            if norm_l > 0
+                            else np.eye(m) / np.sqrt(m)
+                        )
+                    new_ma_r = 0.1 * rng.normal(size=ma_r.shape) / max(q, 1)
+                else:
+                    new_ma_l = ma_l + 0.15 * rng.normal(size=ma_l.shape)
+                    new_ma_r = ma_r + 0.15 * rng.normal(size=ma_r.shape)
+                current = _canonical(
+                    MARMAParameters(
+                        new_ar_l, new_ar_r, new_ma_l, new_ma_r, base.intercept
+                    )
+                )
                 if enforce_admissibility:
                     current = _admissible_start(current, stability_margin)
             else:
@@ -927,69 +963,124 @@ def fit_marma(
             )
             vector = chart.pack(current)
             history = []
-            best = [float("inf"), vector.copy()]
 
-            def constraints(value):
-                try:
-                    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                        result = 1 - stability_margin - _radii(chart.decode(value)[:5])
-                    return result if np.isfinite(result).all() else np.full(2, -1e100)
-                except (ValueError, np.linalg.LinAlgError):
-                    return np.full(2, -1e100)
+            def make_closures(active_chart, init_vec):
+                best_state = [float("inf"), init_vec.copy()]
 
-            def evaluate(value):
-                try:
-                    with np.errstate(
-                        over="ignore", invalid="ignore", divide="ignore", under="ignore"
-                    ):
-                        loss, gradient = _objective_gradient(value, work, chart, method)
-                    if loss < best[0] and (
-                        not enforce_admissibility or np.all(constraints(value) >= 0)
-                    ):
-                        best[:] = loss, value.copy()
-                    return loss, gradient
-                except (FloatingPointError, np.linalg.LinAlgError, ValueError):
-                    return float("inf"), np.zeros_like(value)
+                def constraints_fn(value):
+                    try:
+                        with np.errstate(
+                            over="ignore", invalid="ignore", divide="ignore"
+                        ):
+                            result = (
+                                1
+                                - stability_margin
+                                - _radii(active_chart.decode(value)[:5])
+                            )
+                        return (
+                            result if np.isfinite(result).all() else np.full(2, -1e100)
+                        )
+                    except (ValueError, np.linalg.LinAlgError):
+                        return np.full(2, -1e100)
 
+                def evaluate_fn(value):
+                    try:
+                        with np.errstate(
+                            over="ignore",
+                            invalid="ignore",
+                            divide="ignore",
+                            under="ignore",
+                        ):
+                            loss, gradient = _objective_gradient(
+                                value, work, active_chart, method
+                            )
+                        if loss < best_state[0] and (
+                            not enforce_admissibility
+                            or np.all(constraints_fn(value) >= 0)
+                        ):
+                            best_state[:] = loss, value.copy()
+                        return loss, gradient
+                    except (FloatingPointError, np.linalg.LinAlgError, ValueError):
+                        return float("inf"), np.zeros_like(value)
+
+                return best_state, constraints_fn, evaluate_fn
+
+            best, constraints, evaluate = make_closures(chart, vector)
             first, _ = evaluate(vector)
             if not np.isfinite(first):
                 raise ValueError("nonfinite initial objective")
             history.append(first)
 
-            def callback(value):
-                history.append(evaluate(value)[0])
-
             if vector.size:
                 optimizer = "SLSQP" if enforce_admissibility else "BFGS"
-                solved = minimize(
-                    evaluate,
-                    vector,
-                    method=optimizer,
-                    jac=True,
-                    callback=callback,
-                    constraints=(
-                        {"type": "ineq", "fun": constraints}
-                        if enforce_admissibility
-                        else ()
-                    ),
-                    options={
-                        "maxiter": max_iter,
-                        "ftol" if enforce_admissibility else "gtol": tol,
-                    },
-                )
-                terminal_value, _ = evaluate(solved.x)
-                chosen = solved.x
-                converged, iterations, message = (
-                    bool(solved.success),
-                    int(solved.nit),
-                    str(solved.message),
-                )
-                if enforce_admissibility and (
-                    np.any(constraints(chosen) < 0) or not np.isfinite(terminal_value)
-                ):
-                    chosen = best[1]
-                    converged = False
-                    message += "; returned best strictly feasible iterate"
+                total_iterations = 0
+                chosen = vector
+                converged = False
+                message = ""
+                for rechart_round in range(4):
+                    remaining = max_iter - total_iterations
+                    if remaining <= 0:
+                        break
+                    if rechart_round > 0:
+                        best, constraints, evaluate = make_closures(chart, vector)
+                        evaluate(vector)
+
+                    def callback(value):
+                        history.append(evaluate(value)[0])
+
+                    solved = minimize(
+                        evaluate,
+                        vector,
+                        method=optimizer,
+                        jac=True,
+                        callback=callback,
+                        constraints=(
+                            {"type": "ineq", "fun": constraints}
+                            if enforce_admissibility
+                            else ()
+                        ),
+                        options={
+                            "maxiter": remaining,
+                            "ftol" if enforce_admissibility else "gtol": tol,
+                        },
+                    )
+                    terminal_value, _ = evaluate(solved.x)
+                    chosen = solved.x
+                    round_converged = bool(solved.success)
+                    round_iters = int(solved.nit)
+                    total_iterations += round_iters
+                    message = str(solved.message)
+                    if enforce_admissibility and (
+                        np.any(constraints(chosen) < 0)
+                        or not np.isfinite(terminal_value)
+                    ):
+                        chosen = best[1]
+                        round_converged = False
+                        message += "; returned best strictly feasible iterate"
+                    converged = round_converged
+                    decoded_left = [*chart.decode(chosen)[0], *chart.decode(chosen)[2]]
+                    max_off_pivot = max(
+                        (float(np.max(np.abs(mat))) for mat in decoded_left),
+                        default=1.0,
+                    )
+                    fitted = chart.parameters(chosen)
+                    next_chart = _ParameterChart(
+                        fitted, fit_intercept=intercept, covariance=method == "mle"
+                    )
+                    # Re-chart if another entry grew significantly larger than the
+                    # fixed pivot (escaping near-zero pivot coordinate singularities).
+                    need_rechart = (
+                        next_chart.pivots != chart.pivots
+                        and (not converged or max_off_pivot > 2.0)
+                        and total_iterations < max_iter
+                    )
+                    if not need_rechart:
+                        break
+                    chart = next_chart
+                    vector = chart.pack(fitted)
+                    if total_iterations >= max_iter:
+                        break
+                iterations = total_iterations
                 value, gradient = evaluate(chosen)
                 fitted = chart.parameters(chosen)
             else:

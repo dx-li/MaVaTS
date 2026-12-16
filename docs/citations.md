@@ -66,8 +66,10 @@ section with a primary-paper link. New APIs must update this index.
 | `mavats.decorrelation.fit_matrix_decorrelation` | [han2024decorrelation](#han2024decorrelation) | Threshold/ratio grouping; supplement boundary choices documented. |
 | `mavats.dynamic.TwoWayDynamicResult` | [yuan2023dynamic](#yuan2023dynamic) | Additive two-way model, residual rank iteration and scoped latent-factor forecasting. |
 | `mavats.dynamic.fit_two_way_dynamic` | [yuan2023dynamic](#yuan2023dynamic) | Additive two-way model, residual rank iteration and scoped latent-factor forecasting. |
-| `mavats.envelope.EnvelopeMARResult` | [samadi2026envelope](#samadi2026envelope) | Fixed-dimension Gaussian EMAR(p), shared response reducing spaces; local Grassmann likelihood optimization, explicit source corrections; no SEMAR, selection or inference. |
+| `mavats.envelope.EnvelopeMARResult` | [samadi2026envelope](#samadi2026envelope) | Fixed-dimension Gaussian EMAR(p), shared response reducing spaces; local Grassmann likelihood optimization, explicit source corrections; no SEMAR or inference. |
 | `mavats.envelope.fit_envelope_mar` | [samadi2026envelope](#samadi2026envelope) | Equations (13), (15)–(16), Algorithm 1; fixed positive envelope dimensions, joint-lag likelihood and free intercept; numerical choices and source discrepancies documented. |
+| `mavats.envelope.EnvelopeSelectionResult` | [samadi2026envelope](#samadi2026envelope) | Information-criterion grid selection over EMAR response envelope dimensions. |
+| `mavats.envelope.select_envelope_dims` | [samadi2026envelope](#samadi2026envelope) | AIC/BIC/HQIC grid selection over positive response envelope dimensions using the EMAR Gaussian likelihood and free parameter count. |
 | `benchmarks.envelope._KnownEMAR` | [samadi2026envelope](#samadi2026envelope) | Known-parameter conditional mean and impulse-response forecast noise floor for equation (13); extra oracle information, not estimation. |
 | `mavats.alphaPCA.estimate_alpha_PCA` | [chen2021alphapca](#chen2021alphapca) | Legacy loading/scoring and covariance APIs; normalizations documented. |
 | `mavats.alphaPCA.estimate_cov_Ri` | [chen2021alphapca](#chen2021alphapca) | Legacy loading/scoring and covariance APIs; normalizations documented. |
@@ -94,6 +96,8 @@ section with a primary-paper link. New APIs must update this index.
 | `mavats.metrics.subspace_distance` | [wang2019matrixfactor](#wang2019matrixfactor) | Loading-space comparison; symmetric normalized projector distance extends equal-rank convention to unequal ranks. |
 | `mavats.model_selection.ForecastEvaluation` | [tashman2000evaluation](#tashman2000evaluation) | Rolling-origin design; matrix/tensor callable factory is a software extension. |
 | `mavats.model_selection.rolling_forecast` | [tashman2000evaluation](#tashman2000evaluation) | Rolling-origin design; matrix/tensor callable factory is a software extension. |
+| `mavats.model_selection.MAROrderSelectionResult` | [chen2021mar](#chen2021mar), [tashman2000evaluation](#tashman2000evaluation) | MAR lag-order selection grid and full-sample refit. |
+| `mavats.model_selection.select_mar_order` | [chen2021mar](#chen2021mar), [tashman2000evaluation](#tashman2000evaluation) | Common-sample AIC/BIC/HQIC and rolling-origin CV lag-order selection for MAR(p). |
 | `mavats.monitoring.MonitorStep` | [he2024breaks](#he2024breaks) | Accepted power transformation and four boundary families; result/state helpers inherit this reference. |
 | `mavats.monitoring.MatrixFactorMonitor` | [he2024breaks](#he2024breaks) | Accepted power transformation and four boundary families; result/state helpers inherit this reference. |
 | `mavats.robust.matrix_kendall` | [he2025kendall](#he2025kendall) | Matrix Kendall pair kernel; optional sampled-pair approximation explicitly labeled. |
@@ -112,6 +116,10 @@ section with a primary-paper link. New APIs must update this index.
 | `mavats.tensor_autoregression.fit_tensor_ar` | [li2021tenar](#li2021tenar) | 2021 manuscript projection/LS/MLE; local higher-order CP, explicit terms/lags, no automatic selection. |
 | `mavats.threshold.ThresholdFactorResult` | [liu2022threshold](#liu2022threshold) | Two-regime threshold factors, including unequal selected ranks; not multiple thresholds. |
 | `mavats.threshold.fit_threshold_factors` | [liu2022threshold](#liu2022threshold) | Two-regime threshold factors, including unequal selected ranks; not multiple thresholds. |
+| `mavats.uncertainty.ConformalIntervalResult` | [gibbs2021aci](#gibbs2021aci), [tashman2000evaluation](#tashman2000evaluation) | Split-conformal and ACI entrywise/Frobenius-ball forecast intervals and coverage diagnostics. |
+| `mavats.uncertainty.conformal_forecast_intervals` | [gibbs2021aci](#gibbs2021aci), [tashman2000evaluation](#tashman2000evaluation) | Distribution-free split conformal and Adaptive Conformal Inference (ACI) entrywise and Frobenius-ball forecast sets for arbitrary matrix/tensor forecasters. |
+| `mavats.uncertainty.BootstrapForecastResult` | [politis1994bootstrap](#politis1994bootstrap), [chen2021mar](#chen2021mar) | Residual and moving-block bootstrap forecast distribution for fitted MAR models. |
+| `mavats.uncertainty.bootstrap_mar_forecast` | [politis1994bootstrap](#politis1994bootstrap), [chen2021mar](#chen2021mar) | Conditional residual and moving-block bootstrap forecast intervals and Frobenius balls for MARResult. |
 | `mavats.volatility.MatrixGARCHParameters` | [yu2024garch](#yu2024garch) | Accepted matrix GARCH model, filtering/simulation/QMLE/next-step forecasts; optimizer and constraint choices documented. |
 | `mavats.volatility.MatrixGARCHState` | [yu2024garch](#yu2024garch) | Accepted matrix GARCH model, filtering/simulation/QMLE/next-step forecasts; optimizer and constraint choices documented. |
 | `mavats.volatility.MatrixGARCHForecast` | [yu2024garch](#yu2024garch) | Accepted matrix GARCH model, filtering/simulation/QMLE/next-step forecasts; optimizer and constraint choices documented. |
@@ -135,6 +143,24 @@ section with a primary-paper link. New APIs must update this index.
 | `mavats.rank_stability.RankStabilityChoice` | [han2022rank](#han2022rank) | Modewise finite-grid interpretation of Section 5.4; no choice is returned when no admissible interval exists. |
 | `mavats.rank_stability.TensorRankStabilityResult` | [han2022rank](#han2022rank) | Remark 8 empirical variance over explicit nested spatial/time subsamples, retaining every fitted cell. |
 | `mavats.rank_stability.tensor_rank_stability` | [han2022rank](#han2022rank) | Published empirical variance; supplied grids, variance tolerance and plateau conventions are documented software extensions, not a tuning optimality guarantee. |
+
+## Discovery, serialization and CLI utilities
+
+These software utilities provide method introspection, JSON serialization, and
+command-line execution over the indexed estimators above; they are not
+independent statistical estimators. Cite the underlying estimator invoked or
+described.
+
+| Canonical API | Paper key(s) | Citation scope |
+| --- | --- | --- |
+| `mavats.registry.MethodSpec` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Machine-readable metadata container for registered estimators; cite each estimator's `citation_keys`. |
+| `mavats.registry.list_methods` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Catalog discovery utility indexing the estimators above; cite the chosen estimator. |
+| `mavats.registry.describe_method` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Live signature and metadata introspection utility; cite the described estimator. |
+| `mavats.serialization.MaVaTSResult` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Shared JSON serialization and compact summary mixin for result dataclasses; cite the producing estimator. |
+| `mavats.serialization.result_to_dict` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Result-to-dict serialization utility; cite the producing estimator. |
+| `mavats.serialization.result_to_json` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Result-to-JSON serialization utility; cite the producing estimator. |
+| `mavats.serialization.summarize_result` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Compact diagnostic text summary utility; cite the producing estimator. |
+| `mavats.cli.main` | [chen2021mar](#chen2021mar), [chen2022tensorfactor](#chen2022tensorfactor) | Command-line entrypoint dispatching to registered estimators; cite the invoked estimator. |
 
 ## Benchmark-only scientific procedures
 
@@ -275,3 +301,11 @@ Han, Yuefeng, Chen, Rong, and Zhang, Cun-Hui (2022). Rank Determination in Tenso
 ### samadi2026envelope
 
 [Samadi & De Alwis (2026; online 2025). Envelope Matrix Autoregressive Models.](https://doi.org/10.1080/07350015.2025.2537404)
+
+### gibbs2021aci
+
+[Gibbs & Candès (2021). Adaptive Conformal Inference Under Distribution Shift.](https://arxiv.org/abs/2106.00170)
+
+### politis1994bootstrap
+
+[Politis & Romano (1994). The Stationary Bootstrap.](https://doi.org/10.1080/01621459.1994.10476870)

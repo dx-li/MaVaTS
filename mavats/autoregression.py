@@ -84,7 +84,7 @@ def nearest_kronecker_product(coefficient, shape):
     )
 
 
-def _lstsq(design, response, ridge=0.0, rank=None):
+def _lstsq(design, response, ridge=0.0, rank=None, response_whitening=None):
     if ridge:
         design = np.concatenate((design, np.sqrt(ridge) * np.eye(design.shape[1])))
         response = np.concatenate(
@@ -94,29 +94,102 @@ def _lstsq(design, response, ridge=0.0, rank=None):
     if rank is not None and rank < min(coefficient.shape):
         # Rank-constrained regression truncates fitted responses, NOT the
         # coefficient matrix. The latter is incorrect for nonwhite designs.
-        _, _, vh = np.linalg.svd(design @ coefficient, full_matrices=False)
-        basis = vh[:rank].T
-        coefficient = coefficient @ basis @ basis.T
+        if response_whitening is None:
+            _, _, vh = np.linalg.svd(design @ coefficient, full_matrices=False)
+            basis = vh[:rank].T
+            coefficient = coefficient @ basis @ basis.T
+        else:
+            whitener, inv_whitener = response_whitening
+            fitted_white = (design @ coefficient) @ whitener
+            _, _, vh = np.linalg.svd(fitted_white, full_matrices=False)
+            basis = vh[:rank].T
+            coefficient = ((coefficient @ whitener) @ basis @ basis.T) @ inv_whitener
     return coefficient
 
 
-def _left_update(Y, Z, B, ridge=0.0, whitening=None, rank=None):
+def _whitener_pair(covariance):
+    values, vectors = np.linalg.eigh((covariance + covariance.T) / 2)
+    if values[0] <= 0:
+        raise ValueError(
+            "separable covariance is singular; increase covariance_floor or use ALS"
+        )
+    root = (vectors * np.sqrt(values)) @ vectors.T
+    inv_root = (vectors / np.sqrt(values)) @ vectors.T
+    return inv_root, root
+
+
+def _left_update(
+    Y, Z, B, ridge=0.0, whitening=None, rank=None, response_covariance=None
+):
     D = Z @ B.T
     if whitening is not None:
         D, Y = D @ whitening, Y @ whitening
     m = Y.shape[1]
-    return _lstsq(
-        D.transpose(0, 2, 1).reshape(-1, m),
-        Y.transpose(0, 2, 1).reshape(-1, m),
-        ridge,
-        rank,
-    ).T
-
-
-def _right_update(Y, Z, A, ridge=0.0, whitening=None, rank=None):
-    return _left_update(
-        Y.transpose(0, 2, 1), Z.transpose(0, 2, 1), A, ridge, whitening, rank
+    design = D.transpose(0, 2, 1).reshape(-1, m)
+    response = Y.transpose(0, 2, 1).reshape(-1, m)
+    if (
+        response_covariance is not None
+        and rank is not None
+        and rank < m
+        and ridge == 0.0
+    ):
+        # Anderson/Johansen profiled Gaussian reduced-rank regression when the
+        # unrestricted residual covariance is positive definite; falls back to
+        # fixed-covariance whitened RRR if unrestricted residuals are singular.
+        unrestricted = np.linalg.lstsq(design, response, rcond=None)[0]
+        err = response - design @ unrestricted
+        s0 = (err.T @ err) / len(response)
+        s0 = (s0 + s0.T) / 2
+        vals, vecs = np.linalg.eigh(s0)
+        if vals[-1] > 0 and vals[0] > 1e-12 * vals[-1]:
+            inv_root = (vecs / np.sqrt(vals)) @ vecs.T
+            root = (vecs * np.sqrt(vals)) @ vecs.T
+            fitted_white = (design @ unrestricted) @ inv_root
+            _, _, vh = np.linalg.svd(fitted_white, full_matrices=False)
+            basis = vh[:rank].T
+            coef = ((unrestricted @ inv_root) @ basis @ basis.T) @ root
+            return coef.T
+        pair = _whitener_pair(response_covariance)
+        return _lstsq(design, response, ridge, rank, response_whitening=pair).T
+    pair = (
+        _whitener_pair(response_covariance)
+        if response_covariance is not None and rank is not None and rank < m
+        else None
     )
+    return _lstsq(design, response, ridge, rank, response_whitening=pair).T
+
+
+def _right_update(
+    Y, Z, A, ridge=0.0, whitening=None, rank=None, response_covariance=None
+):
+    return _left_update(
+        Y.transpose(0, 2, 1),
+        Z.transpose(0, 2, 1),
+        A,
+        ridge,
+        whitening,
+        rank,
+        response_covariance=response_covariance,
+    )
+
+
+def _reseed_factor(target, Z, mode, rank=None):
+    """Build a data-aligned nonzero probe to escape zero-block traps."""
+    if mode == "left":
+        cross = np.einsum("tij,tkj->ik", target, Z)
+        dim = target.shape[1]
+    else:
+        cross = np.einsum("tij,tik->jk", target, Z)
+        dim = target.shape[2]
+    if np.max(np.abs(cross)) == 0:
+        probe = np.eye(dim) / np.sqrt(dim)
+    else:
+        probe = cross
+    if rank is not None and rank < dim:
+        u, s, vh = np.linalg.svd(probe, full_matrices=False)
+        probe = (u[:, :rank] * s[:rank]) @ vh[:rank]
+    norm = np.linalg.norm(probe)
+    return probe / norm if norm > 0 else np.eye(dim) / np.sqrt(dim)
 
 
 def _whitener(covariance):
@@ -384,12 +457,15 @@ def fit_mar(
         Positive-definite starting covariances for MLE.
     ranks : (row_rank, column_rank), optional
         Upper bounds on the ranks of A and B for every lag. Supported by
-        ALS; each block uses exact reduced-rank regression, including the
-        augmented-design ridge objective when requested. For order one and
-        ridge zero this is RR.LS, Section 3.1 of Xiao, Han, Chen and Liu,
-        "Reduced Rank Autoregressive Models for Matrix Time Series",
-        https://yuefenghan.github.io/papers/Reduced_Rank_MAR.pdf.
-        The paper's distinct RR.CC estimator is not implemented here.
+        ``method='als'`` and ``method='mle'``. For ALS, each block uses exact
+        reduced-rank regression (including the augmented-design ridge objective
+        when requested); for order one and ridge zero this is RR.LS,
+        Section 3.1 of Xiao, Han, Chen and Liu, "Reduced Rank Autoregressive
+        Models for Matrix Time Series",
+        https://yuefenghan.github.io/papers/Reduced_Rank_MAR.pdf. For MLE, each
+        block uses profiled Anderson/Johansen Gaussian reduced-rank regression
+        with separable covariance updates. The paper's distinct RR.CC estimator
+        is not implemented here.
 
     Returns
     -------
@@ -455,8 +531,10 @@ def fit_mar(
     X = X / data_scale
     ridge = (np.sqrt(ridge) / data_scale) ** 2
     ranks = ranks_tuple(ranks, (m, n))
-    if ranks is not None and method != "als":
-        raise ValueError("rank constraints are supported only for method='als'")
+    if ranks is not None and method not in ("als", "mle"):
+        raise ValueError(
+            "rank constraints are supported only for method='als' or 'mle'"
+        )
     row_rank, col_rank = ranks if ranks is not None else (None, None)
     raw_lags = [X[order - lag : T - lag] for lag in range(1, order + 1)]
     response_mean = X[order:].mean(axis=0) if fit_intercept else np.zeros((m, n))
@@ -550,26 +628,73 @@ def fit_mar(
         for n_iter in range(1, max_iter + 1):
             for j, Z in enumerate(lags):
                 target = residuals + left[j] @ Z @ right[j].T
-                left[j] = _left_update(
+                # Escape zero-block traps where a zero factor would otherwise be
+                # replaced by e_1 e_1^T and blind all other rows/columns.
+                if np.max(np.abs(right[j])) == 0:
+                    right_probe = _reseed_factor(target, Z, "right", col_rank)
+                else:
+                    right_probe = right[j]
+                cand_left = _left_update(
                     target,
                     Z,
-                    right[j],
-                    ridge * np.sum(right[j] ** 2),
+                    right_probe,
+                    ridge * np.sum(right_probe**2),
                     _whitener(col_cov) if method == "mle" else None,
                     row_rank,
+                    response_covariance=row_cov if method == "mle" else None,
                 )
-                # A zero block can be represented by nonzero A and zero B,
-                # allowing the subsequent B update to leave that boundary.
-                left[j], right[j] = _normalize(left[j], right[j])
-                right[j] = _right_update(
-                    target,
-                    Z,
-                    left[j],
-                    ridge * np.sum(left[j] ** 2),
-                    _whitener(row_cov) if method == "mle" else None,
-                    col_rank,
-                )
-                left[j], right[j] = _normalize(left[j], right[j])
+                if np.max(np.abs(cand_left)) == 0:
+                    left_probe = _reseed_factor(target, Z, "left", row_rank)
+                    cand_right = _right_update(
+                        target,
+                        Z,
+                        left_probe,
+                        ridge * np.sum(left_probe**2),
+                        _whitener(row_cov) if method == "mle" else None,
+                        col_rank,
+                        response_covariance=col_cov if method == "mle" else None,
+                    )
+                    if np.max(np.abs(cand_right)) > 0:
+                        cand_left = _left_update(
+                            target,
+                            Z,
+                            cand_right,
+                            ridge * np.sum(cand_right**2),
+                            _whitener(col_cov) if method == "mle" else None,
+                            row_rank,
+                            response_covariance=row_cov if method == "mle" else None,
+                        )
+                        left[j], right[j] = _normalize(cand_left, cand_right)
+                    else:
+                        left[j], right[j] = _normalize(cand_left, cand_right)
+                else:
+                    left[j], right[j] = _normalize(cand_left, right_probe)
+                    if method == "mle" and row_rank is not None and row_rank < m:
+                        # Refresh row covariance after profiled RRR step so the
+                        # subsequent right update uses the consistent row metric.
+                        tmp_res = target - left[j] @ Z @ right[j].T
+                        white_c = tmp_res @ _whitener(col_cov)
+                        cand_row = np.einsum("tij,tkj->ik", white_c, white_c) / (
+                            len(tmp_res) * n
+                        )
+                        try:
+                            new_row, r_act = _floor_covariance(
+                                cand_row, covariance_floor
+                            )
+                            if not r_act:
+                                row_cov = new_row
+                        except ValueError:
+                            pass
+                    right[j] = _right_update(
+                        target,
+                        Z,
+                        left[j],
+                        ridge * np.sum(left[j] ** 2),
+                        _whitener(row_cov) if method == "mle" else None,
+                        col_rank,
+                        response_covariance=col_cov if method == "mle" else None,
+                    )
+                    left[j], right[j] = _normalize(left[j], right[j])
                 residuals = target - left[j] @ Z @ right[j].T
             if method == "mle":
                 row_cov, col_cov, active = _covariance_update(
@@ -582,9 +707,13 @@ def fit_mar(
                     "MAR objective is not finite; rescale the observations"
                 )
             objectives.append(current)
-            if abs(objectives[-2] - current) <= tol * max(
-                abs(current), abs(objectives[-2]), np.finfo(float).tiny
-            ):
+            stopping_scale = (
+                residuals.size
+                if method == "mle"
+                else max(abs(current), abs(objectives[-2]), np.finfo(float).tiny)
+            )
+            non_increasing = current <= objectives[-2] + 1e-9 * stopping_scale
+            if non_increasing and abs(objectives[-2] - current) <= tol * stopping_scale:
                 converged = True
                 break
     intercept = response_mean.copy()

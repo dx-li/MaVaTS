@@ -65,9 +65,18 @@ def _weighted_moment(work, opposite, weights):
 
 def _initial_spaces(initial, work, ranks):
     if initial is None:
+        obs_norms = np.sqrt(np.einsum("tij,tij->t", work, work, optimize=True))
+        med_norm = float(np.median(obs_norms))
+        init_work = work
+        if med_norm > 0 and float(obs_norms.max()) > 10.0 * med_norm:
+            # Winsorize extreme matrix-norm outliers so a single gross outlier
+            # does not hijack the initial subspace while keeping clean data exact.
+            cap = 3.0 * med_norm
+            factors = np.where(obs_norms > cap, cap / obs_norms, 1.0)
+            init_work = work * factors[:, None, None]
         return [
             _eigenspace(moment, rank)[0]
-            for moment, rank in zip(_matrix_moments(work), ranks)
+            for moment, rank in zip(_matrix_moments(init_work), ranks)
         ]
     try:
         initial = tuple(initial)
@@ -141,11 +150,14 @@ def fit_huber_factor(
     # Any orthogonal projection residual is bounded by the observation norm.
     # Capping the normalized threshold at this bound preserves the quadratic
     # regime while preventing overflow when explicit threshold / scale is huge.
-    maximum_norm = float(np.sqrt(np.einsum("tij,tij->t", work, work)).max())
+    obs_norms = np.sqrt(np.einsum("tij,tij->t", work, work))
+    maximum_norm = float(obs_norms.max())
+    robust_norm = float(np.median(obs_norms))
     threshold_cap = max(maximum_norm * (1 + 1e-12), np.finfo(float).tiny)
     if threshold is None:
         normalized_threshold = float(np.median(norms))
-        if normalized_threshold <= np.finfo(float).eps * max(maximum_norm, 1.0):
+        zero_reference = robust_norm if robust_norm > 0 else max(maximum_norm, 1.0)
+        if normalized_threshold <= np.finfo(float).eps * zero_reference:
             raise ValueError(
                 "initial median residual is numerically zero; set a positive threshold"
             )

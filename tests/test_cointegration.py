@@ -162,7 +162,7 @@ def test_dense_error_correction_equations_likelihood_and_forecast(method, lags):
             + np.einsum("ti,it->t", residual, np.linalg.solve(covariance, residual.T))
         )
         assert_allclose(fit.log_likelihood, -nll.sum(), atol=1e-9)
-        assert_allclose(np.trace(fit.row_covariance), 3)
+        assert_allclose(np.trace(fit.row_covariance), 3 * fit.data_scale)
     else:
         assert fit.log_likelihood is None
         assert_allclose(
@@ -423,8 +423,10 @@ def test_finite_near_maximum_covariance_is_not_lost_to_symmetrization():
         x[t] = np.diag([0.6, 1]) @ x[t - 1] + rng.normal(size=(2, 1))
     fit = fit_cmar(x, (1, 1), method="mle", intercept=False, n_starts=1)
     scaled = fit_cmar(x * 1e154, (1, 1), method="mle", intercept=False, n_starts=1)
+    assert np.isfinite(scaled.row_covariance).all()
     assert np.isfinite(scaled.column_covariance).all()
-    assert_allclose(scaled.column_covariance / 1e308, fit.column_covariance, rtol=1e-12)
+    assert_allclose(scaled.row_covariance / 1e154, fit.row_covariance, rtol=1e-12)
+    assert_allclose(scaled.column_covariance / 1e154, fit.column_covariance, rtol=1e-12)
 
 
 @pytest.mark.parametrize("gauge", [1e-200, -1e-200, 1e200, -1e200])

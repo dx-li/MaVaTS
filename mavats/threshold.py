@@ -96,6 +96,130 @@ def _score(moments, complements):
     return score
 
 
+def _incremental_scores(work, z, grid, max_lag, complements):
+    """Evaluate eq. (11) across all sorted candidates via pure-addition sweeps.
+
+    Regime 0 (z[t] < r) accumulates forward in sorted threshold order and
+    regime 1 (z[t] >= r) accumulates backward, avoiding subtraction cancellation
+    and reducing complexity from O(M * T * h0 * p^2 * q^2) to O(T * h0 * p^2 * q^2).
+    """
+    n = len(work)
+    m_grid = len(grid)
+    projected = [
+        [
+            np.zeros((m_grid, b.shape[1], b.shape[1])) if b.shape[1] else None
+            for b in pair
+        ]
+        for pair in complements
+    ]
+    for mode, data in enumerate((work, work.transpose(0, 2, 1))):
+        p_m, q_m = data.shape[1:]
+        b0 = complements[0][mode]
+        b1 = complements[1][mode]
+        d0, d1 = b0.shape[1], b1.shape[1]
+        if d0 == 0 and d1 == 0:
+            continue
+        past0 = np.einsum("ai,tiu->tau", b0.T, data) if d0 else None
+        past1 = np.einsum("ai,tiu->tau", b1.T, data) if d1 else None
+        for lag in range(1, max_lag + 1):
+            # bin_idx[t] <= k iff z[t] < grid[k]; bin_idx[t] >= k + 1 iff z[t] >= grid[k].
+            bins = np.searchsorted(grid, z[:-lag], side="right")
+            order = np.argsort(bins, kind="mergesort")
+            b_sorted = bins[order]
+            future_s = data[lag:].reshape(n - lag, p_m * q_m)[order] / n
+            p0_s = past0[:-lag][order] if d0 else None
+            p1_s = past1[:-lag][order] if d1 else None
+            max_d = max(d0, d1)
+            use_vectorized = max(n - lag, m_grid + 1) * max_d * p_m * q_m <= 10_000_000
+            if use_vectorized:
+                uniq_bins, starts = np.unique(b_sorted, return_index=True)
+                for col in range(q_m):
+                    if d0:
+                        terms = p0_s[:, :, col][:, :, None] * future_s[:, None, :]
+                        reduced = np.add.reduceat(terms, starts, axis=0)
+                        deltas = np.zeros((m_grid + 1, d0, p_m * q_m))
+                        deltas[uniq_bins] = reduced
+                        omega0 = np.cumsum(deltas[:-1], axis=0)
+                        projected[0][mode] += omega0 @ omega0.transpose(0, 2, 1)
+                    if d1:
+                        terms = p1_s[:, :, col][:, :, None] * future_s[:, None, :]
+                        reduced = np.add.reduceat(terms, starts, axis=0)
+                        deltas = np.zeros((m_grid + 1, d1, p_m * q_m))
+                        deltas[uniq_bins] = reduced
+                        omega1 = np.cumsum(deltas[1:][::-1], axis=0)[::-1]
+                        projected[1][mode] += omega1 @ omega1.transpose(0, 2, 1)
+            else:
+                boundaries = np.searchsorted(b_sorted, np.arange(m_grid + 2))
+                for col in range(q_m):
+                    if d0:
+                        omega = np.zeros((d0, p_m * q_m))
+                        gram = np.zeros((d0, d0))
+                        updates = 0
+                        for k in range(m_grid):
+                            s, e = int(boundaries[k]), int(boundaries[k + 1])
+                            count = e - s
+                            if count == 1:
+                                xr = p0_s[s, :, col]
+                                fr = future_s[s]
+                                w = omega @ fr
+                                gram += (
+                                    np.outer(w, xr)
+                                    + np.outer(xr, w)
+                                    + float(fr @ fr) * np.outer(xr, xr)
+                                )
+                                omega += np.outer(xr, fr)
+                                updates += 1
+                                if updates % 128 == 0:
+                                    gram = omega @ omega.T
+                            elif count > 1:
+                                delta = p0_s[s:e, :, col].T @ future_s[s:e]
+                                cross = omega @ delta.T
+                                gram += cross + cross.T + delta @ delta.T
+                                omega += delta
+                                updates += 1
+                                if updates % 128 == 0:
+                                    gram = omega @ omega.T
+                            projected[0][mode][k] += gram
+                    if d1:
+                        omega = np.zeros((d1, p_m * q_m))
+                        gram = np.zeros((d1, d1))
+                        updates = 0
+                        for k in range(m_grid - 1, -1, -1):
+                            s, e = int(boundaries[k + 1]), int(boundaries[k + 2])
+                            count = e - s
+                            if count == 1:
+                                xr = p1_s[s, :, col]
+                                fr = future_s[s]
+                                w = omega @ fr
+                                gram += (
+                                    np.outer(w, xr)
+                                    + np.outer(xr, w)
+                                    + float(fr @ fr) * np.outer(xr, xr)
+                                )
+                                omega += np.outer(xr, fr)
+                                updates += 1
+                                if updates % 128 == 0:
+                                    gram = omega @ omega.T
+                            elif count > 1:
+                                delta = p1_s[s:e, :, col].T @ future_s[s:e]
+                                cross = omega @ delta.T
+                                gram += cross + cross.T + delta @ delta.T
+                                omega += delta
+                                updates += 1
+                                if updates % 128 == 0:
+                                    gram = omega @ omega.T
+                            projected[1][mode][k] += gram
+    scores = np.zeros(m_grid)
+    for reg in range(2):
+        for mode in range(2):
+            mats = projected[reg][mode]
+            if mats is not None:
+                mats = 0.5 * (mats + mats.transpose(0, 2, 1))
+                top = np.linalg.eigvalsh(mats)[:, -1]
+                scores += np.maximum(top, 0.0)
+    return scores
+
+
 def _stable_project(X, loadings, inverse=False):
     scale = max(float(np.max(np.abs(X))) if X.size else 1.0, np.finfo(float).tiny)
     with np.errstate(over="ignore", invalid="ignore"):
@@ -340,12 +464,7 @@ def fit_threshold_factors(
                 raise ValueError("candidates must lie strictly inside threshold bounds")
         if not len(grid):
             raise ValueError("no candidate thresholds inside the trimmed interval")
-        scores = np.array(
-            [
-                _score(_moments(work, (z < r, z >= r), max_lag), complements)
-                for r in grid
-            ]
-        )
+        scores = _incremental_scores(work, z, grid, max_lag, complements)
         threshold = float(grid[np.argmin(scores)])
     regimes = (z >= threshold).astype(int)
     masks = tuple(regimes == i for i in range(2))

@@ -29,9 +29,7 @@ def mean_squared_error(actual, predicted):
     References
     ----------
     Hyndman and Koehler (2006), *Another Look at Measures of Forecast Accuracy*,
-    https://doi.org/10.1016/j.ijforecast.2006.03.001, reviews squared forecast
-    errors. Here all supplied scalar entries are pooled; the utility does not
-    implement the paper's distinct MASE proposal.
+    https://doi.org/10.1016/j.ijforecast.2006.03.001.
     """
     actual, predicted = _pair(actual, predicted)
     with np.errstate(over="ignore"):

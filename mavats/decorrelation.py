@@ -275,18 +275,7 @@ class MatrixDecorrelationResult:
         return (self.column_root_scaled @ self.column_rotation) * self.data_scale
 
     def transform(self, X):
-        """Transform new data with the fitted mean and both fitted marginals.
-
-        References
-        ----------
-        Han, Y., Chen, R., Zhang, C.-H. and Yao, Q. (2024).
-        Simultaneous Decorrelation of Matrix Time Series. JASA, 119, 957-969.
-        https://doi.org/10.1080/01621459.2022.2151448
-        Open manuscript: https://arxiv.org/abs/2103.09411
-        Equations (5)-(11); the ratio search bound follows the authors'
-        journal supplement, https://doi.org/10.6084/m9.figshare.21641763.v2.
-        The fixed correlation-threshold default is an uncalibrated convenience.
-        """
+        """Transform new data with the fitted mean and marginal rotations."""
         X = as_series(X, min_samples=1)
         if X.shape[1:] != self.mean.shape:
             raise ValueError("observation dimensions must match the fitted model")
@@ -306,18 +295,7 @@ class MatrixDecorrelationResult:
         return output
 
     def inverse_transform(self, series):
-        """Invert complete latent matrices, adding the training mean.
-
-        References
-        ----------
-        Han, Y., Chen, R., Zhang, C.-H. and Yao, Q. (2024).
-        Simultaneous Decorrelation of Matrix Time Series. JASA, 119, 957-969.
-        https://doi.org/10.1080/01621459.2022.2151448
-        Open manuscript: https://arxiv.org/abs/2103.09411
-        Equations (5)-(11); the ratio search bound follows the authors'
-        journal supplement, https://doi.org/10.6084/m9.figshare.21641763.v2.
-        The fixed correlation-threshold default is an uncalibrated convenience.
-        """
+        """Invert complete latent matrices and restore the training mean."""
         series = as_series(series, min_samples=1)
         if series.shape[1:] != self.mean.shape:
             raise ValueError("latent dimensions must match the fitted model")
@@ -337,18 +315,8 @@ class MatrixDecorrelationResult:
     def blocks(self, X=None):
         """Return nested row/column tuples of latent block time series.
 
-        With no argument, return the training blocks. Otherwise transform X
-        with the fitted parameters and then extract its blocks.
-
-        References
-        ----------
-        Han, Y., Chen, R., Zhang, C.-H. and Yao, Q. (2024).
-        Simultaneous Decorrelation of Matrix Time Series. JASA, 119, 957-969.
-        https://doi.org/10.1080/01621459.2022.2151448
-        Open manuscript: https://arxiv.org/abs/2103.09411
-        Equations (5)-(11); the ratio search bound follows the authors'
-        journal supplement, https://doi.org/10.6084/m9.figshare.21641763.v2.
-        The fixed correlation-threshold default is an uncalibrated convenience.
+        With no argument, return the training blocks; otherwise transform X
+        with the fitted parameters before extracting blocks.
         """
         series = self.series if X is None else self.transform(X)
         return tuple(
@@ -357,18 +325,7 @@ class MatrixDecorrelationResult:
         )
 
     def inverse_blocks(self, blocks):
-        """Reassemble and invert nested block predictions from ``blocks()``.
-
-        References
-        ----------
-        Han, Y., Chen, R., Zhang, C.-H. and Yao, Q. (2024).
-        Simultaneous Decorrelation of Matrix Time Series. JASA, 119, 957-969.
-        https://doi.org/10.1080/01621459.2022.2151448
-        Open manuscript: https://arxiv.org/abs/2103.09411
-        Equations (5)-(11); the ratio search bound follows the authors'
-        journal supplement, https://doi.org/10.6084/m9.figshare.21641763.v2.
-        The fixed correlation-threshold default is an uncalibrated convenience.
-        """
+        """Reassemble and invert nested block predictions from ``blocks()``."""
         try:
             block_rows = tuple(tuple(row) for row in blocks)
         except TypeError as exc:

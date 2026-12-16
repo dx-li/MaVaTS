@@ -1,7 +1,6 @@
 # Real-data method gallery
 
 Read the [data protocol and interpretation guide](../real-world-examples.md) first.
-All applications use the same fixed observational split; none establishes model validity.
 
 | Walkthrough | API | Output type | Execution status |
 | --- | --- | --- | --- |
@@ -11,7 +10,9 @@ All applications use the same fixed observational split; none establishes model 
 | [Two-lag MAR](mar-multilag.md) | `fit_mar` | forecast | completed |
 | [Reduced-rank MAR](mar-reduced-rank.md) | `fit_mar` | forecast | completed |
 | [MAR rank selection](mar-rank-selection.md) | `select_mar_rank` | forecast | completed |
+| [MAR lag-order selection](mar-order-selection.md) | `select_mar_order` | forecast | completed |
 | [Envelope MAR](envelope-mar.md) | `fit_envelope_mar` | forecast | completed |
+| [Envelope dimension selection](envelope-dim-selection.md) | `select_envelope_dims` | forecast | completed |
 | [Matrix ARMA: LS](marma-ls.md) | `fit_marma` | forecast | completed |
 | [Cointegrated MAR: LS](cmar-ls.md) | `fit_cmar` | forecast | completed |
 | [Matrix ARMA: MLE](marma-mle.md) | `fit_marma` | forecast | not_converged |

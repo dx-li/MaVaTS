@@ -1,0 +1,101 @@
+# MaVaTS
+
+> Pure NumPy/SciPy scientific Python library for matrix- and tensor-valued time series: bilinear/multilinear autoregression, Tucker/CP/robust/constrained/threshold factor models, Matrix GARCH volatility, sequential break monitoring, distribution-free conformal & bootstrap forecast intervals, and machine-checked Lean 4 foundations.
+
+- Version: `0.2.0a3` (`Python >= 3.10`, `numpy >= 1.26`, `scipy >= 1.13`)
+- Array convention: time-first `(T, m, n)` for matrices or `(T, d_1, ..., d_K)` for tensors.
+- Result convention: every result dataclass implements `.to_dict(include_arrays=False)`, `.to_json(include_arrays=False, indent=None)`, `.summary()`, and concise `__repr__`.
+
+## Quick Decision Table
+
+- Matrix forecasting (stationary): `fit_mar`, `select_mar_order`, `select_mar_rank`, `fit_envelope_mar`, `select_envelope_dims`, `fit_sparse_mar`, `fit_marma`
+- Matrix forecasting (I(1) / cointegrated): `fit_cmar`, `cmar_i1_diagnostics`
+- Higher-order tensor forecasting: `fit_tensor_ar`
+- Baselines: `fit_var`, `fit_naive`
+- Forecast uncertainty & rolling evaluation: `conformal_forecast_intervals`, `bootstrap_mar_forecast`, `rolling_forecast`
+- Matrix/tensor factor extraction: `fit_projected_pca`, `fit_alpha_pca`, `fit_lagged_factor`, `fit_tensor_factor`, `fit_cp_factor`, `fit_two_way_dynamic`
+- Robust factor extraction (heavy tails / outliers): `fit_matrix_kendall`, `fit_huber_factor`, `fit_ihr_factor`, `select_ihr_ranks`
+- Constrained, threshold, and decorrelation factors: `fit_constrained_factor`, `fit_partial_constrained_factor`, `fit_multiterm_constrained_factor`, `fit_threshold_factors`, `fit_matrix_decorrelation`
+- Factor rank selection & stability: `select_tensor_rank`, `tensor_rank_stability`, `eigenvalue_ratio`
+- Conditional covariance / volatility: `fit_matrix_garch`, `filter_matrix_garch`, `simulate_matrix_garch`
+- Inference & specification testing: `mar_inference`, `mar_specification_test`, `marma_diagnostics`
+- Online break monitoring: `MatrixFactorMonitor`, `calibrate_monitor`
+- Programmatic discovery & serialization: `list_methods`, `describe_method`, `result_to_dict`, `result_to_json`, `summarize_result`
+
+## Exact Public API Signatures
+
+### Autoregression & Forecasting
+- `fit_mar(X, *, method='als', order=1, fit_intercept=False, max_iter=200, tol=1e-08, ridge=0.0, init='auto', initial=None, random_state=None, covariance_floor=1e-08, initial_covariance=None, ranks=None)`
+- `fit_envelope_mar(X, envelope_dims, *, order=1, fit_intercept=True, max_iter=100, tol=1e-08, inner_max_iter=200, inner_tol=1e-06, inner_starts=3, random_state=0, initial=None, initial_covariance=None, initial_envelopes=None, warmup_max_iter=100, max_dense_elements=10000000)`
+- `fit_sparse_mar(X, *, spike_variance=0.01, slab_variance=4.0, inclusion_prior=(1.0, 1.0), covariance_df=None, covariance_scale=None, scale_prior=(1.0, 1.0), initial=None, max_iter=500, tol=1e-07)`
+- `fit_marma(X, ar_order=1, ma_order=1, *, method='ls', intercept=True, initial=None, n_starts=3, max_iter=300, tol=1e-08, random_state=0, max_dense_dimension=256, enforce_admissibility=True, stability_margin=1e-06)`
+- `filter_marma(X, parameters)`
+- `fit_cmar(X, ranks, *, difference_lags=0, intercept=True, method='ls', initial=None, n_starts=3, max_iter=200, tol=1e-08, rcond=1e-12, random_state=0, init='ols', max_dense_dimension=256)`
+- `fit_tensor_ar(X, terms=(1,), *, lags=None, method='ls', init='projection', initial=None, covariance_initial=None, n_starts=1, max_iter=100, tol=1e-07, projection_max_iter=100, projection_tol=1e-08, max_dense_dimension=256, covariance_floor=0.0, center=False, random_state=0)`
+- `fit_var(X, *, order=1, intercept=True, ridge=0.0)`
+- `fit_naive(X, *, strategy='last')`
+
+### Factor Models & Dimension Reduction
+- `fit_projected_pca(X, ranks=None, *, max_iter=1, tol=1e-08, center=False)`
+- `fit_alpha_pca(X, ranks=None, *, alpha=0.0, center=False)`
+- `fit_lagged_factor(X, ranks=None, *, lags=1, center=False)`
+- `fit_tensor_factor(X, ranks=None, *, method='tipup', lags=1, iterative=False, max_iter=100, tol=1e-08, center=False)`
+- `fit_matrix_kendall(X, ranks=None, *, max_pairs=None, batch_size=256, random_state=None)`
+- `fit_huber_factor(X, ranks, *, threshold=None, max_iter=200, tol=1e-08, center=False, initial=None)`
+- `fit_ihr_factor(X, ranks, *, threshold=None, center=False, initial=None, max_iter=100, inner_max_iter=100, tol=1e-07, inner_tol=1e-09)`
+- `fit_constrained_factor(X, ranks=None, *, row_constraints=None, column_constraints=None, lags=1, center=False)`
+- `fit_partial_constrained_factor(X, *, row_constraints=None, column_constraints=None, row_ranks=(None, None), column_ranks=(None, None), interactions=True, lags=1, center=False)`
+- `fit_multiterm_constrained_factor(X, constraints, ranks=None, *, lags=1, center=False, max_design_elements=10000000)`
+- `fit_cp_factor(X, rank, *, lags=3, xi=None, eta=None, center=False, proxy_variance=0.99, condition_limit=1e10, eigenvalue_tol=1e-08)`
+- `fit_two_way_dynamic(X, ranks=None, *, orders=(1, 1), rank_bounds=None, ratio_ridge=0.01, center=False, max_iter=100, tol=1e-07, em_max_iter=100, loading_max_iter=100, rank_max_iter=20, variance_floor=1e-10, initial=None)`
+- `fit_threshold_factors(X, z, ranks=None, *, threshold=None, max_lag=1, trim=(0.1, 0.9), threshold_bounds=None, candidates=None)`
+- `fit_matrix_decorrelation(X, *, lags=1, correlation_lags=10, correlation_threshold=0.2, grouping='threshold', ratio_delta=0.0, ratio_max_edges=None, center=True, rank_tol=None)`
+
+### Volatility & Online Monitoring
+- `fit_matrix_garch(X, *, dynamics='full', initial=None, n_starts=2, constraint='spectral', constraint_margin=0.0001, max_iter=300, tol=1e-07, parameter_bound=5.0, random_state=0)`
+- `filter_matrix_garch(X, parameters, *, initial_state=None)`
+- `MatrixFactorMonitor(training, rank, projection_rank, horizon, *, mode='row', power=8, epsilon=0.05, statistic='maximum', eta=0.25, delay=None, alpha=0.05, critical_value=None, random_state=None)`
+- `calibrate_monitor(horizon, *, statistic='maximum', eta=0.25, delay=None, alpha=0.05, replications=20000, confidence=0.95, random_state=None, batch_size=256)`
+
+### Selection, Inference & Uncertainty
+- `select_mar_order(observations, max_order=4, criterion='bic', method='als', *, fit_intercept=False, ranks=None, cv_horizon=1, cv_origins=5, **fit_kwargs)`
+- `select_mar_rank(X, *, max_ranks=None, max_iter=200, tol=1e-08, init='auto')`
+- `select_envelope_dims(observations, max_dims=None, criterion='bic', *, order=1, fit_intercept=True, **fit_kwargs)`
+- `select_tensor_rank(X, *, method='tipup', criterion='er', penalty=1, max_ranks=None, lags=1, iterative=False, nu=0.0, penalty_multiplier=1.0, log_penalty_multiplier=None, c0=0.1, initial_ranks=None, max_iter=100, tol=1e-08, center=True)`
+- `tensor_rank_stability(X, c_grid, *, spatial_subsets, time_prefixes, max_ranks, method='tipup', penalty=2, lags=1, iterative=False, nu=0.0, center=True, max_iter=100, tol=1e-08)`
+- `select_ihr_ranks(X, max_ranks, *, method='ratio', ridge=0.0001, **fit_options)`
+- `mar_inference(X, result=None, *, method='als', sign_anchor=(0, 0), condition_limit=1e10, max_dimension=32)`
+- `mar_specification_test(X, *, condition_limit=1e10, max_dimension=16)`
+- `cmar_i1_diagnostics(A1, A2, short_run_left=None, short_run_right=None, *, tolerance=1e-06, rcond=1e-12, max_dense_dimension=256)`
+- `marma_diagnostics(parameters, *, tolerance=1e-08, max_dense_dimension=256)`
+- `conformal_forecast_intervals(observations, fit_fn, horizon=1, alpha=0.1, calibration_size=None, adaptive=False, step_size=0.05, *, initial_train_size=None, window=None)`
+- `bootstrap_mar_forecast(result, observations, horizon=1, n_boot=200, block_length=1, alpha=0.1, random_state=None)`
+- `rolling_forecast(X, fit, *, initial_train_size, horizon=1, step=1, window=None)`
+
+### Discovery & Serialization
+- `list_methods(task=None, data_kind=None, robust=None) -> list[dict]`
+- `describe_method(name: str) -> dict`
+- `result_to_dict(result, include_arrays=False) -> dict`
+- `result_to_json(result, include_arrays=False, indent=None) -> str`
+- `summarize_result(result) -> str`
+
+## CLI Examples
+
+```bash
+mavats doctor --json
+mavats methods --task factor --robust --json
+mavats describe fit_mar --json
+mavats fit fit_mar series.npy --params '{"method": "als", "order": 2, "fit_intercept": true}' --horizon 5 --json
+mavats fit fit_projected_pca series.npz --key observations --params '{"ranks": [2, 2]}' --output fit.json --json
+```
+
+## Documentation & Formal Verification Links
+
+- [README](README.md): overview, quick start, and method table
+- [Choosing a Method](docs/choosing-a-method.md): 1-page task decision guide and recipes
+- [Method Inventory](docs/methods.md): detailed equations, algorithm notes, and assumptions
+- [Citation Index](docs/citations.md) and [BibTeX](docs/references.bib): canonical method-to-paper attribution
+- [Real-World Gallery](docs/gallery/index.md) and [Data Protocol](docs/real-world-examples.md): Beijing 2014 air-quality walkthroughs
+- [Development Status](docs/development-status.md): current coverage and roadmap
+- [Agent Guide](AGENTS.md): architecture map, commands, and repository invariants
+- [Lean 4 Formal Verification](formal/README.md): 51 verified theorems (0 `sorry`s) across `formal/MaVaTSFormal/Kronecker.lean`, `AlphaPCAAndTopup.lean`, `RankAndGauge.lean`, and `InferenceAndEnvelope.lean`

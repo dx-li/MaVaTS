@@ -1,5 +1,52 @@
 # Release notes
 
+## 0.2.0a3 — 2026-12-16
+
+Major verification, algorithmic, and usability alpha release introducing Lean 4
+formal proofs, critical numerical fixes, state-of-the-art estimator upgrades,
+forecast uncertainty quantification, an agent-native CLI/registry layer, and
+rewritten documentation. APIs remain experimental.
+
+### Highlights
+
+- **Lean 4 formal verification (`formal/`)**: 51 machine-checked theorems across
+  4 modules (`Kronecker`, `AlphaPCAAndTopup`, `RankAndGauge`,
+  `InferenceAndEnvelope`) with zero `sorry`s, formalizing bilinear Kronecker
+  identities, Van Loan isometry, $\alpha$-PCA/TOPUP equivalences, sparse MAR
+  gauge minimizers, Han-Chen-Zhang IC convexity, bordered MAR information
+  matrices, and envelope Grassmann determinant identities.
+- **Critical P0 numerical & specification fixes**: corrected CMAR $I(1)$
+  diagnostics and error-correction handling, stabilized iterative factor/MAR
+  updates, tightened scalar and shape validation, and aligned edge-case
+  behavior across constrained, robust, and dynamic estimators.
+- **State-of-the-art algorithmic upgrades**:
+  - Reverse-mode analytic adjoint gradients for Matrix GARCH QMLE
+    (`fit_matrix_garch`).
+  - Exact incremental $O(T \log T)$ threshold search in
+    `fit_threshold_factors`.
+  - Cached nested-subsample rank stability paths (`tensor_rank_stability`).
+  - Reduced-rank separable Gaussian MLE for `fit_mar(..., method="mle", ranks=...)`.
+  - Distribution-free split conformal and Adaptive Conformal Inference (ACI)
+    entrywise and Frobenius-ball forecast sets (`conformal_forecast_intervals`)
+    plus MAR residual and moving-block bootstrap forecast intervals
+    (`bootstrap_mar_forecast`).
+  - Automatic MAR lag-order selection (`select_mar_order`, AIC/BIC/HQIC/CV) and
+    Envelope MAR dimension selection (`select_envelope_dims`).
+- **Agent-native interface & uniform serialization**: machine-readable method
+  registry (`list_methods`, `describe_method`), uniform `.to_dict()`,
+  `.to_json()`, `.summary()`, and compact `__repr__` across all result
+  dataclasses (`MaVaTSResult`), the `mavats` CLI (`doctor`, `methods`,
+  `describe`, `fit`), plus `AGENTS.md` and `llms.txt`.
+- **Rewritten human-first documentation**: streamlined `README.md`, new
+  `docs/choosing-a-method.md` decision guide, refreshed `docs/development-status.md`,
+  and expanded 51-case Beijing air-quality gallery (`docs/gallery/index.md`)
+  covering `select_mar_order` and `select_envelope_dims`.
+
+Install with `python -m pip install "mavats==0.2.0a3"`.
+See the [matching release source](https://github.com/dx-li/MaVaTS/tree/v0.2.0a3),
+[method decision guide](https://github.com/dx-li/MaVaTS/blob/v0.2.0a3/docs/choosing-a-method.md),
+and [Lean 4 formalization](https://github.com/dx-li/MaVaTS/blob/v0.2.0a3/formal/README.md).
+
 ## 0.2.0a2 — 2026-09-06
 
 Documentation and reproducibility alpha release; numerical estimators are

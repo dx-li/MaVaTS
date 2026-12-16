@@ -509,3 +509,101 @@ def select_tensor_rank(
             else ("max_iter" if iterative else "noniterative")
         ),
     )
+
+
+def _select_noniterative_ic_grid(
+    X,
+    c_grid,
+    *,
+    method,
+    penalty,
+    max_ranks,
+    lags,
+    nu,
+    center,
+):
+    """Evaluate noniterative IC across an entire c_grid using one eigendecomposition per mode."""
+    X, work, mean, scale = _prepare(X, center, ndim=np.ndim(X))
+    shape, n = X.shape[1:], len(X)
+    if min(shape) < 2 or lags >= n:
+        raise ValueError("all mode dimensions must be >= 2 and lags < sample size")
+    lag_values = tuple(range(1, lags + 1))
+    log_scale = 4 * math.log(scale)
+    base_log_penalties = tuple(
+        _log_penalty(shape, n, lags, k, "ic", penalty, nu, 0.1)
+        for k in range(len(shape))
+    )
+    spectra = []
+    for mode in range(len(shape)):
+        moment = (
+            np.zeros((shape[mode], shape[mode]))
+            if work.size == 0
+            else _lagged_moment(_unfold_series(work, mode), lag_values, method)
+        )
+        if not np.isfinite(moment).all():
+            raise ValueError("lag moment cannot be represented after normalization")
+        values, vectors = np.linalg.eigh((moment + moment.T) * 0.5)
+        values = np.maximum(values[::-1], 0)
+        vectors = _canonical_signs(vectors[:, ::-1])
+        spectra.append((values, vectors))
+    reconstruction_cache = {}
+    results = []
+    for multiplier in c_grid:
+        log_mult = math.log(float(multiplier))
+        log_multipliers = (log_mult,) * len(shape)
+        steps = []
+        for mode, (values, _) in enumerate(spectra):
+            log_pen = base_log_penalties[mode] + log_mult
+            chosen = _criterion(values, log_scale, log_pen, "ic", max_ranks[mode])
+            steps.append(
+                RankSelectionStep(
+                    eigenvalues=values,
+                    log_eigenvalue_scale=log_scale,
+                    log_penalty=log_pen,
+                    projected_shape=shape,
+                    **chosen,
+                )
+            )
+        ranks = tuple(step.rank for step in steps)
+        cached = reconstruction_cache.get(ranks)
+        if cached is None:
+            loadings = tuple(vectors[:, :r] for (_, vectors), r in zip(spectra, ranks))
+            core = _project(work, loadings)
+            reconstructed = _project(core, loadings, inverse=True) + mean / scale
+            signal = _restore(reconstructed, scale, "fitted signal")
+            factors = _restore(core, scale, "fitted factors")
+            residuals = _restore(X / scale - reconstructed, scale, "fitted residuals")
+            cached = (loadings, factors, signal, residuals)
+            reconstruction_cache[ranks] = cached
+        loadings, factors, signal, residuals = cached
+        results.append(
+            TensorRankSelectionResult(
+                ranks,
+                loadings,
+                factors,
+                signal,
+                residuals,
+                mean,
+                (tuple(steps),),
+                ranks,
+                ranks,
+                (ranks,),
+                (),
+                method,
+                "ic",
+                penalty,
+                nu,
+                0.1,
+                log_multipliers,
+                max_ranks,
+                lag_values,
+                scale,
+                0,
+                True,
+                "noniterative",
+            )
+        )
+    return results
+
+
+_DEFAULT_SELECT_TENSOR_RANK = select_tensor_rank
